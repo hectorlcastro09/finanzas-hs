@@ -206,6 +206,21 @@ proyecto **solo en lectura** (`gmail.readonly`, servicio avanzado
   parece a un movimiento por confirmar, la app pregunta «¿Es el mismo
   movimiento?»: si sí, se enlaza y deja de estar pendiente; si no, el
   pendiente se queda.
+- **El mismo cargo en dos correos** (el banco repite el aviso, o llega
+  directo y también reenviado): se registra una sola vez. Se reconoce
+  por banco, tarjeta, comercio, monto y la hora exacta que trae el aviso
+  de BAC (al segundo).
+- **Avisos del correo de otra persona de la familia** (Sonia): en su
+  Gmail, desde una computadora, se agrega el correo del dueño del
+  proyecto en *Configuración → Reenvío y correo POP/IMAP → Agregar una
+  dirección de reenvío* (Google manda un enlace de confirmación; se deja
+  marcado «Inhabilitar el reenvío» para que NO se reenvíe todo) y se crea
+  un filtro con *De:* `notificacion_hn@baccredomatic.com OR
+  alerta@baccredomatic.com` y la acción *Reenviar a*. El reenvío
+  automático conserva el remitente del banco, así que esos avisos entran
+  por las mismas fuentes y con las mismas reglas; el movimiento guarda de
+  qué buzón vino (`buzon`, constante `COR_BUZONES`). Para comprobar que
+  llegan: `probarAvisosReenviados` (solo lee).
 - Igual que desde el teléfono: aviso por correo si supera el umbral y
   alarmas del presupuesto mensual.
 - Estado en `config/auto` (la app lo muestra en *Ajustes → Registro
@@ -221,7 +236,9 @@ proyecto **solo en lectura** (`gmail.readonly`, servicio avanzado
   otro banco) no se tocan: van en un correo a Héctor. Todo lo quitado se
   copia antes a la colección `papelera` con el motivo (recuperable). Si
   algo falla a mitad, sigue con el resto y el correo del cierre dice qué
-  no se pudo terminar (se intenta otra vez la noche siguiente).
+  no se pudo terminar (se intenta otra vez la noche siguiente). También
+  avisa si Gmail dejó en Spam algún aviso del banco (desde ahí no se
+  registra hasta que lo marquen «No es spam»).
 
 **Puesta en marcha (una sola vez):** agregar el servicio «Gmail API»;
 manifest con los scopes `gmail.readonly` y `script.scriptapp` además de

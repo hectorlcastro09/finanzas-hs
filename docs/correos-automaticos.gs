@@ -29,7 +29,15 @@
        y se aprende la categoría que le pusieron para ese comercio;
      · si se PARECE a algo anotado (monto con ±L 1 de diferencia u otro
        banco), no se suma solo: queda «por confirmar» con la pista
-       «parece que ya lo anotaron» (mejor preguntar que contar doble).
+       «parece que ya lo anotaron» (mejor preguntar que contar doble);
+     · si el MISMO cargo llega en dos correos (el banco repite el aviso, o
+       llega directo y también reenviado), se registra una sola vez: mismo
+       banco, tarjeta, comercio, monto y hora exacta del aviso.
+   Avisos del correo de Sonia (u otro buzón de la familia):
+     · en el Gmail de ella, un filtro reenvía SOLO los avisos de BAC al
+       Gmail de Héctor (el reenvío automático de Gmail conserva el
+       remitente del banco). Entran por las mismas fuentes y con las
+       mismas reglas; cada movimiento guarda de qué buzón vino («buzon»).
    Además, igual que si lo anotaran en el teléfono:
      · aviso por correo a ambos si supera el umbral de la app;
      · alarmas del presupuesto mensual (20 %, 10 %, 5 %… una vez por mes).
@@ -64,6 +72,12 @@
                                     a mano que repite un cargo que ya entró
                                     solo) y avisa los dudosos. Lo borrado va a
                                     la colección «papelera» (recuperable).
+                                    También avisa si Gmail mandó a Spam algún
+                                    aviso del banco (desde ahí no se registra).
+     8) probarAvisosReenviados()  → dice si están llegando los avisos
+                                    reenviados desde el correo de Sonia, si
+                                    alguno cayó en Spam y qué se entendió de
+                                    cada uno. NO escribe nada.
    ===================================================================== */
 
 const COR_PROYECTO = "flujo-matrimonial";
@@ -72,6 +86,12 @@ const COR_BASE = "https://firestore.googleapis.com/v1/projects/" + COR_PROYECTO 
 const COR_TZ = "America/Tegucigalpa";               // UTC-6 fijo, sin horario de verano
 const COR_DESTINOS = "hectorlcastro09@gmail.com, soniag.chinchilla@gmail.com";
 const COR_CORREO_ERRORES = "hectorlcastro09@gmail.com";
+// Otros buzones de la familia cuyos avisos del banco llegan REENVIADOS al Gmail
+// de Héctor por un filtro de Gmail. No cambia qué se lee: solo se anota de
+// quién es el aviso (campo «buzon») y lo usa probarAvisosReenviados().
+const COR_BUZONES = [
+  { correo: "soniag.chinchilla@gmail.com", nombre: "Sonia" }
+];
 const COR_REMITENTE = "Finanzas H&S";
 const COR_MODELO = "claude-opus-5-5";
 const COR_VENTANA_DIAS = 10;                       // solo se miran avisos de los últimos 10 días
@@ -118,7 +138,7 @@ function revisarCorreos() {
   const props = PropertiesService.getScriptProperties();
   const desde = Number(props.getProperty(COR_PROP_DESDE)) || 0;
   if (!desde) { lock.releaseLock(); return; }       // no activado
-  const r = { nuevos: 0, pendientes: 0, enlazados: 0, ignorados: 0, errores: [], cortado: false };
+  const r = { nuevos: 0, pendientes: 0, enlazados: 0, ignorados: 0, repetidos: 0, errores: [], cortado: false };
   try {
     const hechos = corLeerIds_(props);
     const piso = Math.max(desde, Date.now() - COR_VENTANA_DIAS * 86400000);
@@ -192,8 +212,21 @@ function corLeerMensaje_(id) {
     fecha: new Date(Number(m.internalDate)),
     de: String(headers["from"] || "").toLowerCase(),
     asunto: String(headers["subject"] || ""),
+    buzon: corBuzon_(headers),
+    etiquetas: m.labelIds || [],
     texto: texto
   };
+}
+
+// ¿De qué buzón de la familia viene el aviso? "" = llegó directo al de Héctor.
+// El reenvío automático de Gmail agrega «X-Forwarded-For: <origen> <destino>»
+// y deja intacto el «To» original (el correo de quien recibió el aviso).
+function corBuzon_(headers) {
+  const pistas = (String(headers["x-forwarded-for"] || "") + " " + String(headers["to"] || "")).toLowerCase();
+  for (let i = 0; i < COR_BUZONES.length; i++) {
+    if (pistas.indexOf(COR_BUZONES[i].correo) >= 0) return COR_BUZONES[i].nombre;
+  }
+  return "";
 }
 
 function corRecorrerPartes_(p, acc) {
@@ -298,10 +331,13 @@ function corBacTarjeta_(msg) {
   const iTipo = L.indexOf("Tipo de compra");
   const tipoCompra = iEstado >= 0 && iTipo >= 0 ? (L[iEstado + 1] || "") : "";
   const iHor = L.indexOf("Horario");
-  const fecha = (iHor >= 0 && corFechaBac_(L[iHor + 1])) || msg.fecha;
+  const horario = iHor >= 0 ? corFechaBac_(L[iHor + 1]) : null;
+  const fecha = horario || msg.fecha;
   const tarjeta = (msg.texto.match(/\b(MASTERCARD|VISA|AMEX|AMERICAN EXPRESS)\s+(\d{4})\b/i) || []);
   return {
     monto: monto.valor, moneda: monto.moneda, fecha: fecha,
+    // el banco da la hora con segundos: sirve para reconocer el mismo aviso si llega repetido
+    fechaExacta: !!horario && /\d{2}:\d{2}:\d{2}/.test(L[iHor + 1]),
     comercio: comercio || "Compra con tarjeta",
     tarjeta: tarjeta[1] ? tarjeta[1].toUpperCase() + " " + tarjeta[2] : "",
     detalle: tipoCompra
@@ -338,6 +374,7 @@ function corBacCuenta_(msg) {
   const cuenta = (t.match(/n[uú]mero\s+\*+(\d{3,4})/i) || [])[1] || "";
   return {
     monto: Number(m[1].replace(/,/g, "")), moneda: /^L/i.test(m[2]) ? "HNL" : "USD", fecha: fecha,
+    fechaExacta: !!(f && f[6]),
     detalle: "Débito de la cuenta" + (cuenta ? " ****" + cuenta : "") + " (monto enviado)"
   };
 }
@@ -379,6 +416,7 @@ function corContexto_() {
 }
 
 // → "nuevos" | "pendientes" | "enlazados" | "ignorados" (este correo ya estaba registrado)
+//   | "repetidos" (otro correo con este mismo cargo ya se registró)
 // (errores: lista de la corrida, para lo que falle DESPUÉS de guardar)
 function corRegistrar_(f, mov, msg, ctx, errores) {
   errores = errores || [];
@@ -387,19 +425,25 @@ function corRegistrar_(f, mov, msg, ctx, errores) {
 
   // ¿ya lo anotaron a mano? (o este mismo correo ya quedó registrado)
   const previo = corBuscarManual_(f.banco, mov, msg.id);
-  if (previo && previo.yaRegistrado) return "ignorados";   // no se registra ni se enlaza otra vez
+  if (previo && previo.yaRegistrado) return previo.repetido ? "repetidos" : "ignorados";   // no se registra ni se enlaza otra vez
   if (previo && previo.exacto) {
     // mismo monto exacto y mismo banco → es el mismo: se enlaza (no se duplica)
-    corPatch_("/transacciones/" + previo.id, {
+    const enlace = {
       gmailId: msg.id, vinculadoCorreo: true, fuente: f.nombre,
       comercio: mov.comercio || "", tarjeta: mov.tarjeta || ""
-    });
+    };
+    if (mov.fechaExacta) enlace.fechaAviso = mov.fecha;   // para reconocer este aviso si llega repetido
+    if (msg.buzon) enlace.buzon = msg.buzon;
+    corPatch_("/transacciones/" + previo.id, enlace);
     // y se aprende la categoría que le pusieron a ese comercio
     if (mov.comercio && previo.categoria && previo.categoria !== "Sin categoría") {
       corAprender_(mov.comercio, previo.categoria, ctx);
     }
     return "enlazados";
   }
+
+  // ¿este mismo aviso ya está «por confirmar»? (llegó repetido)
+  if ((f.tipo === "cuenta" || previo) && corPendienteRepetido_(f.banco, mov, msg.id)) return "repetidos";
 
   const cat = f.tipo === "tarjeta" ? corCategoria_(mov.comercio, mov, ctx) : null;
   if (f.tipo === "cuenta" || previo) {
@@ -411,6 +455,8 @@ function corRegistrar_(f, mov, msg, ctx, errores) {
     };
     if (mov.comercio) pend.comercio = mov.comercio;
     if (mov.tarjeta) pend.tarjeta = mov.tarjeta;
+    if (mov.fechaExacta) pend.fechaAviso = mov.fecha;
+    if (msg.buzon) pend.buzon = msg.buzon;
     if (cat && cat.categoria !== "Sin categoría") pend.categoriaSugerida = cat.categoria;
     if (previo) {
       pend.posibleDuplicadoDe = previo.id;
@@ -433,6 +479,8 @@ function corRegistrar_(f, mov, msg, ctx, errores) {
     tarjeta: mov.tarjeta || "", gmailId: msg.id, categoriaVia: cat.via,
     detalle: mov.detalle || ""
   };
+  if (mov.fechaExacta) tx.fechaAviso = mov.fecha;
+  if (msg.buzon) tx.buzon = msg.buzon;
   const creado = corCrear_("/transacciones", "auto_" + msg.id, tx);
   if (creado) {
     // El egreso ya quedó guardado: si falla el aviso o el presupuesto se
@@ -448,6 +496,8 @@ function corRegistrar_(f, mov, msg, ctx, errores) {
 // Egreso anotado a mano que corresponde a este aviso:
 //   { id, yaRegistrado: true } → ESTE correo ya está en un movimiento
 //                                (corrida anterior cortada, o confirmado en la app)
+//   { id, yaRegistrado: true, repetido: true } → OTRO correo con este mismo
+//                                cargo ya está en un movimiento
 //   { id, exacto: true }  → mismo monto exacto y mismo banco (es el mismo)
 //   { id, exacto: false } → se parece (±L 1 o en otro banco): preguntar
 //   null                  → no hay nada parecido
@@ -465,12 +515,17 @@ function corBuscarManual_(banco, mov, gmailId) {
       limit: 300
     }
   }) || [];
-  let exacto = null, parecido = null, ya = null, distE = Infinity, distP = Infinity;
+  let exacto = null, parecido = null, ya = null, rep = null, distE = Infinity, distP = Infinity;
   filas.forEach(function (fila) {
     if (!fila.document) return;
     const d = corDocAObjeto_(fila.document);
     if (gmailId && d.gmailId === gmailId) { ya = { id: d.__id, yaRegistrado: true }; return; }
-    if (d.tipo !== "egreso" || d.origen === "correo" || d.gmailId) return;
+    if (d.tipo !== "egreso") return;
+    if (d.origen === "correo" || d.gmailId) {
+      // ya salió de un aviso: solo importa si es ESTE mismo cargo en otro correo
+      if (!rep && corMismoAviso_(d, banco, mov, false)) rep = { id: d.__id, yaRegistrado: true, repetido: true };
+      return;
+    }
     const original = (d.moneda || "HNL") === mov.moneda
       ? Number(d.montoOriginal != null ? d.montoOriginal : d.monto) : NaN;
     const diff = Math.abs(original - mov.monto);
@@ -483,9 +538,36 @@ function corBuscarManual_(banco, mov, gmailId) {
     } else if (dist < distP) { parecido = info; distP = dist; }
   });
   if (ya) return ya;
+  if (rep) return rep;
   if (exacto) { exacto.exacto = true; return exacto; }
   if (parecido) { parecido.exacto = false; return parecido; }
   return null;
+}
+
+// ¿«d» (movimiento o pendiente que salió de un aviso) es el MISMO cargo que
+// «mov»? Solo cuando el banco da la hora exacta: mismo banco, moneda, monto,
+// comercio y tarjeta, y la misma hora al segundo. Pasa si el banco repite el
+// aviso o si llega directo y también reenviado desde otro buzón.
+function corMismoAviso_(d, banco, mov, esPendiente) {
+  if (!mov.fechaExacta) return false;
+  const hora = d.fechaAviso instanceof Date ? d.fechaAviso
+    : ((esPendiente || d.origen === "correo") && d.fecha instanceof Date ? d.fecha : null);
+  if (!hora || Math.abs(hora.getTime() - mov.fecha.getTime()) >= 1000) return false;
+  if (d.cuenta !== banco || (d.moneda || "HNL") !== mov.moneda) return false;
+  const original = Number(d.montoOriginal != null ? d.montoOriginal : d.monto);
+  if (!(Math.abs(original - mov.monto) < 0.011)) return false;
+  if (corClave_(d.comercio) !== corClave_(mov.comercio)) return false;
+  if (d.tarjeta && mov.tarjeta && d.tarjeta !== mov.tarjeta) return false;
+  if (d.detalle && mov.detalle && d.detalle !== mov.detalle) return false;
+  return true;
+}
+
+// ¿Ya hay un «por confirmar» de este mismo cargo, salido de otro correo?
+function corPendienteRepetido_(banco, mov, gmailId) {
+  if (!mov.fechaExacta) return false;
+  return corListarColeccion_("/pendientes").some(function (p) {
+    return p.gmailId !== gmailId && corMismoAviso_(p, banco, mov, true);
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -614,6 +696,7 @@ function corAvisoMovimiento_(tx, ctx) {
     "Comercio:  " + tx.comercio
   ];
   if (tx.tarjeta) lineas.push("Tarjeta:  " + tx.tarjeta);
+  if (tx.buzon) lineas.push("Aviso recibido en el correo de " + tx.buzon);
   lineas.push("Fecha:  " + Utilities.formatDate(tx.fecha, COR_TZ, "dd/MM/yyyy HH:mm"));
   lineas.push("", "— Finanzas H&S");
   MailApp.sendEmail({
@@ -693,13 +776,14 @@ function corRevisarPresupuesto_(tx, ctx) {
 // Se escribe si pasó algo o cada ~25 min (la app lo usa para mostrar
 // "Activo"); así los teléfonos no se refrescan cada 5 minutos por nada.
 function corGuardarEstado_(r, props) {
-  const huboAlgo = r.nuevos || r.pendientes || r.enlazados || r.errores.length || r.cortado;
+  const huboAlgo = r.nuevos || r.pendientes || r.enlazados || r.repetidos || r.errores.length || r.cortado;
   const ultima = Number(props.getProperty(COR_PROP_ESTADO)) || 0;
   if (!huboAlgo && Date.now() - ultima < 25 * 60000) return;
   const partes = [];
   if (r.nuevos) partes.push(r.nuevos + " nuevo(s)");
   if (r.pendientes) partes.push(r.pendientes + " por confirmar");
   if (r.enlazados) partes.push(r.enlazados + " ya anotado(s)");
+  if (r.repetidos) partes.push(r.repetidos + " aviso(s) repetido(s) que no se contaron dos veces");
   if (r.cortado) partes.push("quedan avisos: siguen en la próxima revisión");
   corPatch_("/config/auto", {
     ultimaRevision: new Date(),
@@ -861,12 +945,15 @@ function corPatch_(ruta, obj) {
 //     del banco y se quita el automático.
 //  3) PARECIDOS (±L 1 u otro banco): NO se borran; van en el correo del
 //     cierre para que decidan en la app.
+//  4) AVISOS EN SPAM: si Gmail mandó a Spam algún aviso del banco (pasa sobre
+//     todo con los reenviados desde otro buzón), desde ahí no se registra:
+//     se avisa para que lo marquen «No es spam».
 // Lo borrado se copia antes a «papelera» con el motivo (recuperable). Si no
 // hubo nada, no llega ningún correo.
 function cierreDiario() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) return;
-  const res = { borrados: [], revisar: [], errores: [] };
+  const res = { borrados: [], revisar: [], errores: [], spam: 0 };
   // Un fallo (p. ej. Firestore 429/5xx) en un movimiento no detiene el resto,
   // y lo que ya se quitó igual sale en el correo del cierre.
   const fallo = function (que, err) {
@@ -934,10 +1021,14 @@ function cierreDiario() {
             // El de mano ya es ESTE cargo: no se usa contra otro cargo igual
             // (p. ej. dos cafés de L 85 el mismo día y solo uno anotado a mano).
             m.gmailId = a.gmailId || a.__id;
-            corPatch_("/transacciones/" + m.__id, {
+            const enlace = {
               gmailId: a.gmailId || "", vinculadoCorreo: true, fuente: a.fuente || "",
               comercio: a.comercio || "", tarjeta: a.tarjeta || ""
-            });
+            };
+            // la hora exacta del aviso: si ese mismo aviso llega repetido, se reconoce
+            if (a.fechaAviso instanceof Date) enlace.fechaAviso = a.fechaAviso;
+            if (a.buzon) enlace.buzon = a.buzon;
+            corPatch_("/transacciones/" + m.__id, enlace);
             if (a.comercio && m.categoria && m.categoria !== "Sin categoría") {
               try {
                 ctx = ctx || corContexto_();
@@ -956,19 +1047,33 @@ function cierreDiario() {
   } catch (err) {
     fallo("Cierre", err);                             // p. ej. no se pudo leer la lista
   } finally {
+    try { res.spam = corAvisosEnSpam_(); }
+    catch (err) { fallo("Revisión de Spam", err); }
     try {
       corPatch_("/config/auto", {
         cierreUltimo: new Date(),
         cierreResumen: res.borrados.length + " duplicado(s) eliminado(s)" +
           (res.revisar.length ? ", " + res.revisar.length + " para revisar" : "") +
+          (res.spam ? ", " + res.spam + " aviso(s) del banco en Spam" : "") +
           (res.errores.length ? ", " + res.errores.length + " con error" : "")
       });
     } catch (err) { fallo("Estado del cierre", err); }
     try {
-      if (res.borrados.length || res.revisar.length || res.errores.length) corCorreoCierre_(res);
+      if (res.borrados.length || res.revisar.length || res.errores.length || res.spam) corCorreoCierre_(res);
     } catch (err) { console.error("Correo del cierre: " + err); }
     lock.releaseLock();
   }
+}
+
+// Avisos del banco de los últimos 2 días que Gmail dejó en Spam (ahí no se leen).
+function corAvisosEnSpam_() {
+  let n = 0;
+  COR_FUENTES.forEach(function (f) {
+    const res = Gmail.Users.Messages.list("me", {
+      q: f.q + " in:spam newer_than:2d", includeSpamTrash: true, maxResults: 20 });
+    n += (res.messages || []).length;
+  });
+  return n;
 }
 
 // Copia el movimiento a «papelera» (con el motivo) y lo borra.
@@ -1005,6 +1110,11 @@ function corCorreoCierre_(res) {
     });
     L.push("");
   }
+  if (res.spam) {
+    L.push("Gmail mandó " + res.spam + " aviso(s) del banco a Spam, y desde ahí no se registran.");
+    L.push("Ábrelos en tu Gmail (carpeta Spam) y toca «No es spam»: entran solos en unos minutos.");
+    L.push("");
+  }
   if (res.errores.length) {
     L.push("No pude terminar con esto (se intenta otra vez en el próximo cierre):");
     res.errores.forEach(function (e) { L.push("  · " + e); });
@@ -1013,8 +1123,9 @@ function corCorreoCierre_(res) {
   L.push("— Finanzas H&S");
   MailApp.sendEmail({
     to: COR_CORREO_ERRORES, name: COR_REMITENTE,
-    subject: (res.errores.length ? "⚠️ " : "🧹 ") + "Cierre del día: " + res.borrados.length + " duplicado(s) quitado(s)" +
+    subject: (res.errores.length || res.spam ? "⚠️ " : "🧹 ") + "Cierre del día: " + res.borrados.length + " duplicado(s) quitado(s)" +
       (res.revisar.length ? ", " + res.revisar.length + " para revisar" : "") +
+      (res.spam ? ", " + res.spam + " aviso(s) en Spam" : "") +
       (res.errores.length ? ", " + res.errores.length + " con error" : "") + " — Finanzas H&S",
     body: L.join("\n")
   });
@@ -1033,7 +1144,8 @@ function probarLecturaCorreos() {
       const msg = corLeerMensaje_(ref.id);
       let r;
       try { r = corInterpretar_(f, msg); } catch (err) { r = "ERROR: " + err.message; }
-      console.log(Utilities.formatDate(msg.fecha, COR_TZ, "dd/MM HH:mm") + " → " +
+      console.log(Utilities.formatDate(msg.fecha, COR_TZ, "dd/MM HH:mm") +
+        (msg.buzon ? " [correo de " + msg.buzon + "]" : "") + " → " +
         (r === null ? "(no es gasto: se ignora)" : JSON.stringify(r)));
     });
   });
@@ -1095,6 +1207,48 @@ function clasificarSinCategoria() {
     }
   });
   console.log(n + " compra(s) clasificada(s).");
+}
+
+// 8) ¿Están llegando los avisos reenviados desde los otros buzones (Sonia)?
+//    Busca los de los últimos 15 días, también en Spam y Papelera, y muestra de
+//    cada uno dónde quedó y qué se entendió. NO escribe nada.
+function probarAvisosReenviados() {
+  let total = 0, enSpam = 0;
+  COR_FUENTES.forEach(function (f) {
+    const refs = [];
+    let token = null;
+    do {
+      const res = Gmail.Users.Messages.list("me", {
+        q: f.q + " newer_than:15d", includeSpamTrash: true, maxResults: 100, pageToken: token || undefined });
+      (res.messages || []).forEach(function (m) { refs.push(m); });
+      token = res.nextPageToken;
+    } while (token && refs.length < 300);
+    refs.reverse().forEach(function (ref) {
+      // primero solo los encabezados (barato); el cuerpo, solo de los reenviados
+      const meta = Gmail.Users.Messages.get("me", ref.id, { format: "metadata", metadataHeaders: ["To", "X-Forwarded-For"] });
+      const h = {};
+      ((meta.payload && meta.payload.headers) || []).forEach(function (x) { h[x.name.toLowerCase()] = x.value; });
+      if (!corBuzon_(h)) return;
+      const msg = corLeerMensaje_(ref.id);
+      const donde = msg.etiquetas.indexOf("SPAM") >= 0 ? "EN SPAM"
+        : msg.etiquetas.indexOf("TRASH") >= 0 ? "en la Papelera" : "recibido";
+      total++;
+      if (donde === "EN SPAM") enSpam++;
+      let r;
+      try { r = corInterpretar_(f, msg); } catch (err) { r = "ERROR: " + err.message; }
+      console.log(f.nombre + " · " + Utilities.formatDate(msg.fecha, COR_TZ, "dd/MM HH:mm") +
+        " · correo de " + msg.buzon + " · " + donde + " → " +
+        (r === null ? "(no es gasto: se ignora)" : JSON.stringify(r)));
+    });
+  });
+  if (!total) {
+    console.log("Todavía no ha llegado ningún aviso reenviado en los últimos 15 días. " +
+      "Si ya hubo compras, revisar en el Gmail de quien reenvía: Configuración → Filtros y direcciones bloqueadas.");
+  } else {
+    console.log(total + " aviso(s) reenviado(s) en 15 días" +
+      (enSpam ? "; " + enSpam + " cayeron en Spam: márquenlos «No es spam» para que se registren." : "; ninguno en Spam."));
+  }
+  console.log("Avisos del banco en Spam ahora (últimos 2 días, de cualquier buzón): " + corAvisosEnSpam_());
 }
 
 // 4b) Igual, desde el día 1 del mes en curso (el botón Ejecutar no pasa argumentos).
