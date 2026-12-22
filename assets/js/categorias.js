@@ -2,7 +2,8 @@
    categorias.js — Todo lo de elegir categoría (v3.1)
    - faltantes(): egresos que siguen sin categoría (a mano o del banco)
    - sugerir(): las más probables para un movimiento, por lo que ya
-     eligieron en ese comercio, por las palabras y por lo más usado
+     eligieron en ese comercio, por las palabras, por el mismo monto
+     (transferencias) y por lo más usado con esa forma de pago
    - clasificar(): un toque. Si es una compra del banco, pone la misma
      categoría a las demás de ese comercio y la recuerda para la próxima
    - elegir(): hoja con todas las categorías, buscador y «crear nueva»
@@ -82,16 +83,22 @@
     return indice;
   }
 
-  // Las más usadas en los últimos 90 días; si faltan, se completa con la lista
-  function frecuentes(n) {
+  // Las más usadas en los últimos 90 días (todas, o solo con una forma de pago)
+  function masUsadas(metodo) {
     const desde = Date.now() - 90 * 86400000;
     const veces = {};
     (window.Store.transacciones || []).forEach(t => {
       if (t.tipo !== "egreso" || !valida(t.categoria)) return;
+      if (metodo && t.metodoPago !== metodo) return;
       if (UI.txDate(t).getTime() < desde) return;
       veces[t.categoria] = (veces[t.categoria] || 0) + 1;
     });
-    const top = Object.entries(veces).sort((a, b) => b[1] - a[1]).map(e => e[0]);
+    return Object.entries(veces).sort((a, b) => b[1] - a[1]).map(e => e[0]);
+  }
+
+  // Las más usadas; si faltan, se completa con la lista
+  function frecuentes(n) {
+    const top = masUsadas();
     for (const c of window.Store.categorias.map(x => x.nombre)) {
       if (top.length >= n) break;
       if (!top.includes(c) && c !== "Otros") top.push(c);
@@ -121,9 +128,20 @@
       .filter(x => x.parte >= 0.5)
       .sort((a, b) => b.parte - a.parte)
       .forEach(x => agregar(x.c));
-    // 3) palabras conocidas y 4) lo que más usan
+    // 3) palabras conocidas
     const plano = UI.norm(texto);
     PISTAS.forEach(([re, c]) => { if (re.test(plano)) agregar(c); });
+    // 4) una transferencia no dice a quién fue, pero los pagos se repiten: lo
+    //    que fue otra vez ese mismo monto (de la más reciente a la más antigua)
+    const metodo = t.metodoPago || (t.tarjeta ? "tarjeta_credito" : "transferencia");
+    if (!clave(t)) {
+      window.Store.transacciones.forEach(x => {
+        if (x.id !== t.id && x.tipo === "egreso" && x.metodoPago === metodo &&
+            Math.abs(Number(x.monto) - Number(t.monto)) < 0.011) agregar(x.categoria);
+      });
+    }
+    // 5) lo que más pagan de esa forma y 6) lo que más usan
+    masUsadas(metodo).forEach(agregar);
     frecuentes(n + 4).forEach(agregar);
     return out.slice(0, n);
   }
