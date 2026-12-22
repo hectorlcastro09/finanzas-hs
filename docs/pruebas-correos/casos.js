@@ -304,6 +304,20 @@ const regla = (m, clave) => m.ver("reglas").find(r => r.id === clave);
   ok("T29", r.pend.length === 0 && r.tx.length === 2 && r.tx.some(t => /\|75\|.*Sin categoría\|correo\|Compra con tarjeta/.test(t)), "entra sin categoría y sin preguntar: " + r.tx.join(" / ") + r.pend.join());
   ok("T29", regla(m, "COMPRA_CON_TARJETA").actualizado === undefined, "no aprende de «Compra con tarjeta»");
 }
+// ---- T30: después de renovar la llave, dice si sirve; no gasta, no escribe y no la muestra
+{ const larga = fin => ["sk", "ant", "de"].join("-") + "mentira".repeat(8) + fin;
+  const probar = (puesta, codigo) => { const m = crearMundo(fuente); if (puesta) m.props.set("ANTHROPIC_API_KEY", puesta);
+    if (codigo) m.llaves[puesta] = codigo;
+    const antes = m.db.size; m.api.probarLlave();
+    ok("T30", m.logs.length === 1 && (!puesta || !m.logs[0].includes(puesta.trim())), "un solo renglón y sin la llave completa: " + m.logs.join(" / "));
+    ok("T30", m.llamadas.claude.length === 0 && m.db.size === antes, "no gasta ni escribe");
+    return m.logs[0]; };
+  out.T30 = [probar(larga("BUEN"), 200), probar(larga("MALA"), 401), probar(null), probar(larga("BUEN") + "\n", 200), probar("MiContraseña123")];
+  ok("T30", /\.\.\.BUEN funciona con claude-/.test(out.T30[0]), "la buena: " + out.T30[0]);
+  ok("T30", /\.\.\.MALA NO funciona \(401\)/.test(out.T30[1]), "la mala: " + out.T30[1]);
+  ok("T30", /^Falta ANTHROPIC_API_KEY/.test(out.T30[2]), "sin llave: " + out.T30[2]);
+  ok("T30", out.T30.slice(3).every(l => /no es una llave de Claude completa/.test(l)), "mal pegada: " + out.T30.slice(3).join(" / "));
+}
 
 if (process.argv[3]) fs.writeFileSync(process.argv[3], JSON.stringify(out, null, 1));
 console.log((esNuevo ? "NUEVO" : "ACTUAL") + ": " + (fallos ? fallos + " fallo(s)" : "todo bien"));

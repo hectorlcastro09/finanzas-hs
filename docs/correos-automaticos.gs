@@ -91,6 +91,9 @@
                                     reenviados desde el correo de Sonia, si
                                     alguno cayó en Spam y qué se entendió de
                                     cada uno. NO escribe nada.
+     9) probarLlave()             → para después de renovar la llave de
+                                    Claude: dice si la que está puesta sirve.
+                                    No gasta crédito y NO escribe nada.
    ===================================================================== */
 
 const COR_PROYECTO = "flujo-matrimonial";
@@ -1408,6 +1411,25 @@ function probarAvisosReenviados() {
   const ahora = corAvisosEnSpam_();
   console.log("Avisos del banco en Spam ahora (últimos 2 días, de cualquier buzón): " + ahora.delBanco.length +
     (ahora.sinComprobar ? "; sin comprobar: " + ahora.sinComprobar : ""));
+}
+
+// 9) ¿Sirve la llave de Claude que está puesta? Para después de renovarla. Solo
+//    pide la ficha del modelo: no gasta crédito (ni dice si queda saldo; eso se
+//    ve en la Console). Muestra la misma pista que la Console, nunca la llave.
+function probarLlave() {
+  const llave = PropertiesService.getScriptProperties().getProperty("ANTHROPIC_API_KEY");
+  if (!llave) { console.log("Falta ANTHROPIC_API_KEY en Propiedades del script."); return; }
+  if (!/^sk-ant-\S{30,}$/.test(llave)) {
+    console.log("Lo que está en ANTHROPIC_API_KEY no es una llave de Claude completa: péguenla otra vez, sin espacios.");
+    return;
+  }
+  const res = UrlFetchApp.fetch("https://api.anthropic.com/v1/models/" + COR_MODELO, {
+    headers: { "x-api-key": llave, "anthropic-version": "2026-10-21" },
+    muteHttpExceptions: true
+  });
+  const codigo = res.getResponseCode();
+  console.log("La llave " + llave.slice(0, 14) + "..." + llave.slice(-4) +
+    (codigo === 200 ? " funciona con " + COR_MODELO + "." : " NO funciona (" + codigo + "): " + res.getContentText().slice(0, 200)));
 }
 
 // 4b) Igual, desde el día 1 del mes en curso (el botón Ejecutar no pasa argumentos).

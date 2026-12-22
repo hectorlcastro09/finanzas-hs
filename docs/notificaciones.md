@@ -202,6 +202,12 @@ proyecto **solo en lectura** (`gmail.readonly`, servicio avanzado
   vez pregunta con esa pista (nunca se descarta sola). Los comercios que ya
   tenían categoría entran como siempre. `probarClasificador` muestra qué
   responde con seis comercios de ejemplo, sin escribir nada.
+- **Renovar la llave de Claude:** crear la nueva en la Console, pegarla en
+  *Configuración del proyecto → Propiedades del script → ANTHROPIC_API_KEY*
+  (con la página recién cargada, porque guarda todas las propiedades a la
+  vez) y ejecutar `probarLlave`, que no gasta crédito. Si la llave vence o
+  se acaba el saldo, las compras siguen entrando; las de comercios nuevos,
+  sin categoría y sin preguntar si son del trabajo.
 - **Débitos de cuenta** (BAC «Notificación Movimiento Monetario» con
   Monto enviado; Davivienda «Débito a Cuenta») → colección `pendientes`
   con `motivo: "transferencia"`. No suman hasta que respondan en la app;

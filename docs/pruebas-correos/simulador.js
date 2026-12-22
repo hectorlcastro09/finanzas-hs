@@ -42,6 +42,7 @@ function crearMundo(fuente) {
   const logs = [];
   const llamadas = { firestore: 0, gmailList: 0, gmailGet: 0, claude: [] };
   let responder = null;            // cuerpo de la petición → { codigo, stop, texto }
+  const llaves = {};               // llave → código con que responde la API de modelos
 
   const resp = (codigo, cuerpo) => ({
     getResponseCode: () => codigo,
@@ -133,6 +134,10 @@ function crearMundo(fuente) {
             : { stop_reason: r.stop || "end_turn", content: [{ type: "thinking", thinking: "" },
               { type: "text", text: typeof r.texto === "string" ? r.texto : JSON.stringify(r.texto) }] });
         }
+        if (/^https:\/\/api\.anthropic\.com\/v1\/models\/[\w-]+$/.test(url)) {
+          const codigo = llaves[params.headers["x-api-key"]] || 401;
+          return resp(codigo, codigo === 200 ? { type: "model" } : { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } });
+        }
         throw new Error("fetch inesperado: " + url);
       }
     },
@@ -179,7 +184,8 @@ function crearMundo(fuente) {
   };
   vm.createContext(ctx);
   vm.runInContext(fuente + "\n;globalThis.__api = { revisarCorreos, cierreDiario, probarLecturaCorreos, COR_FUENTES," +
-    " probarAvisosReenviados: (typeof probarAvisosReenviados === 'function' ? probarAvisosReenviados : null) };", ctx, { filename: "Correos.gs" });
+    " probarAvisosReenviados: (typeof probarAvisosReenviados === 'function' ? probarAvisosReenviados : null)," +
+    " probarLlave: (typeof probarLlave === 'function' ? probarLlave : null) };", ctx, { filename: "Correos.gs" });
 
   // --- semillas ---
   const set = (ruta, obj) => { const f = {}; for (const k in obj) f[k] = tip(obj[k]); db.set(ruta, f); };
@@ -188,7 +194,7 @@ function crearMundo(fuente) {
   props.set("corDesde", String(Date.now() - 5 * 86400000));
 
   return {
-    db, buzon, props, correos, logs, llamadas, set, api: ctx.__api,
+    db, buzon, props, correos, logs, llamadas, llaves, set, api: ctx.__api,
     correr() { this.api.revisarCorreos(); },
     olvidarIds() { props.delete("corProcesados"); },
     claude(fn) { responder = fn; props.set("ANTHROPIC_API_KEY", "llave-de-mentira"); },
