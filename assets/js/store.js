@@ -1,10 +1,14 @@
 /* =============================================================
-   store.js — Acceso a datos en Firestore (v3)
+   store.js — Acceso a datos en Firestore (v3.1)
    Estructura:
      /hogar/{HOGAR_ID}/transacciones/{id}
-     /hogar/{HOGAR_ID}/pendientes/{id}    ← débitos de cuenta leídos del
-                                            correo, esperando "es gasto / no"
-     /hogar/{HOGAR_ID}/reglas/{clave}     ← comercio → categoría aprendida
+     /hogar/{HOGAR_ID}/pendientes/{id}    ← avisos del banco que esperan
+                                            confirmación (transferencias y
+                                            compras que pueden ser del trabajo)
+     /hogar/{HOGAR_ID}/reglas/{clave}     ← comercio → categoría aprendida y
+                                            si es personal o del trabajo
+     /hogar/{HOGAR_ID}/papelera/{id}      ← lo quitado, con su motivo; se
+                                            recupera desde Ajustes
      /hogar/{HOGAR_ID}/cuentas/{id}       (archivo legado)
      /hogar/{HOGAR_ID}/categorias/{id}
      /hogar/{HOGAR_ID}/config/app | alertas | auto
@@ -15,6 +19,7 @@ const Store = {
   cuentas: [],
   categorias: [],
   pendientes: [],
+  reglas: {},                // comercio (clave) → lo aprendido; no se muestra
   autoEstado: null,          // config/auto: lo escribe el script de los correos
   _listeners: {},
   _subscribers: []
@@ -22,7 +27,9 @@ const Store = {
 
 // Campos extra permitidos al crear un movimiento (origen automático, o
 // anotado a mano y enlazado con el aviso del banco: vinculadoCorreo)
-const CAMPOS_ORIGEN = ["origen", "fuente", "comercio", "tarjeta", "gmailId", "detalle", "categoriaVia", "vinculadoCorreo"];
+// noEsElMismo: ids de los gastos parecidos que ya dijeron que son OTRO gasto;
+// el cierre de la noche no los trata como duplicados.
+const CAMPOS_ORIGEN = ["origen", "fuente", "comercio", "tarjeta", "gmailId", "detalle", "categoriaVia", "vinculadoCorreo", "buzon", "fechaAviso", "noEsElMismo"];
 
 function hogarRef() {
   return window.FBase.db.collection("hogar").doc(window.FBase.HOGAR_ID);
@@ -34,6 +41,23 @@ function emit() {
   });
 }
 
+// Firestore guarda primero en el teléfono y la promesa solo termina cuando el
+// servidor confirma: sin señal no terminaría nunca y la hoja se quedaba
+// abierta con el botón apagado. Sin conexión no se espera; con mala señal, se
+// espera lo justo (lo guardado se sincroniza solo al volver la red). Si el
+// servidor lo rechaza cuando ya se había dicho «guardado», se avisa.
+const ESPERA_MAX_MS = 4000;
+function confirmar(promesa) {
+  let yaNoSeEspera = navigator.onLine === false;
+  const p = promesa.catch(err => {
+    if (!yaNoSeEspera) throw err;            // lo muestra quien está guardando
+    console.error("rechazado después:", err);
+    window.UI?.toast("Un cambio reciente no se pudo guardar. Revísenlo en Movimientos.", "error");
+  });
+  if (yaNoSeEspera) return Promise.resolve();
+  return Promise.race([p, new Promise(r => setTimeout(() => { yaNoSeEspera = true; r(); }, ESPERA_MAX_MS))]);
+}
+
 function subscribe(fn) {
   Store._subscribers.push(fn);
   return () => {
@@ -42,13 +66,18 @@ function subscribe(fn) {
 }
 
 // ---- Realtime listeners ----
+// Mientras el servidor no confirma, la hora que él pone llega como null: se
+// pide la estimada. (Con null, algo eliminado sin señal y recuperado después
+// se quedaba para siempre sin su fecha de registro.)
+const datosDe = d => ({ id: d.id, ...d.data({ serverTimestamps: "estimate" }) });
+
 function startListeners() {
   const ref = hogarRef();
 
   Store._listeners.transacciones = ref.collection("transacciones")
     .orderBy("fecha", "desc")
     .onSnapshot(snap => {
-      Store.transacciones = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      Store.transacciones = snap.docs.map(datosDe);
       emit();
     }, err => console.error("listener transacciones:", err));
 
@@ -67,9 +96,18 @@ function startListeners() {
   Store._listeners.pendientes = ref.collection("pendientes")
     .orderBy("fecha", "desc")
     .onSnapshot(snap => {
-      Store.pendientes = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      Store.pendientes = snap.docs.map(datosDe);
       emit();
     }, err => console.error("listener pendientes:", err));
+
+  // sin emit(): no se ve en ninguna pantalla, solo sirve para sugerir
+  // categorías y para que «Deshacer» deje la regla como estaba
+  Store._listeners.reglas = ref.collection("reglas")
+    .onSnapshot(snap => {
+      const reglas = {};
+      snap.docs.forEach(d => { reglas[d.id] = d.data({ serverTimestamps: "estimate" }); });
+      Store.reglas = reglas;
+    }, err => console.error("listener reglas:", err));
 
   Store._listeners.auto = ref.collection("config").doc("auto")
     .onSnapshot(doc => {
@@ -218,7 +256,7 @@ async function addTransaccion(tx, opts = {}) {
   if (opts.borrarPendienteId) {
     batch.delete(hogarRef().collection("pendientes").doc(opts.borrarPendienteId));
   }
-  await batch.commit();
+  await confirmar(batch.commit());
   return txRef.id;
 }
 
@@ -249,35 +287,118 @@ async function updateTransaccion(id, cambios) {
     editadoEn: firebase.firestore.FieldValue.serverTimestamp()
   };
   if (cambios.fecha instanceof Date) data.fecha = firebase.firestore.Timestamp.fromDate(cambios.fecha);
-  await hogarRef().collection("transacciones").doc(id).update(data);
+  await confirmar(hogarRef().collection("transacciones").doc(id).update(data));
 }
 
-async function deleteTransaccion(id) {
-  const tx = Store.transacciones.find(t => t.id === id);
-  if (!tx) return;
+// Poner la misma categoría a uno o varios movimientos (null la quita: así se
+// deshace). Una escritura por movimiento y no un lote: si el cierre de la
+// noche ya había quitado uno, el lote entero se rechazaba y los demás volvían
+// a quedar sin categoría.
+async function categorizar(ids, categoria) {
+  const col = hogarRef().collection("transacciones");
+  await confirmar(Promise.all(ids.map(id => col.doc(id).update({
+    categoria: categoria || null,
+    editadoEn: firebase.firestore.FieldValue.serverTimestamp()
+  }).catch(err => { if (err.code !== "not-found") throw err; }))));
+}
+
+// ---- Papelera ----
+// Nada se borra del todo: pasa a «papelera» con el motivo (la misma colección
+// que usa el cierre diario del script) y se puede recuperar.
+function ajustarSaldoLegado(batch, tx, signo) {
+  // Solo cuentas legacy con documento real (un banco del catálogo no tiene
+  // documento y el update haría fallar todo el lote)
+  if (!tx.cuenta || !Store.cuentas.some(c => c.id === tx.cuenta)) return;
+  const delta = (tx.tipo === "ingreso" ? 1 : -1) * Number(tx.monto) * signo;
+  batch.update(hogarRef().collection("cuentas").doc(tx.cuenta), {
+    saldoActual: firebase.firestore.FieldValue.increment(delta)
+  });
+}
+
+async function aPapelera(coleccion, item, motivo) {
+  const { id, ...datos } = item;
   const batch = window.FBase.db.batch();
-  batch.delete(hogarRef().collection("transacciones").doc(id));
-  // Revertir saldo solo si era una cuenta legacy con doc real (un banco
-  // del catálogo no tiene doc y el update lo haría fallar todo)
-  if (tx.cuenta && Store.cuentas.some(c => c.id === tx.cuenta)) {
-    const delta = tx.tipo === "ingreso" ? -Number(tx.monto) : Number(tx.monto);
-    batch.update(hogarRef().collection("cuentas").doc(tx.cuenta), {
-      saldoActual: firebase.firestore.FieldValue.increment(delta)
-    });
-  }
-  await batch.commit();
+  batch.set(hogarRef().collection("papelera").doc(id), {
+    ...datos,
+    _coleccion: coleccion,
+    _motivo: motivo,
+    _eliminadoEn: firebase.firestore.FieldValue.serverTimestamp()
+  });
+  batch.delete(hogarRef().collection(coleccion).doc(id));
+  if (coleccion === "transacciones") ajustarSaldoLegado(batch, item, -1);
+  await confirmar(batch.commit());
 }
 
-// ---- Pendientes del correo (débitos de cuenta por confirmar) ----
-async function descartarPendiente(id) {
-  await hogarRef().collection("pendientes").doc(id).delete();
+// dePapelera: lo sacaron de la papelera a propósito. Queda marcado para que el
+// cierre de la noche no lo vuelva a tomar por duplicado.
+async function recuperar(item, { dePapelera = false } = {}) {
+  const { id, _coleccion, _motivo, _eliminadoEn, ...datos } = item;
+  const coleccion = _coleccion === "pendientes" ? "pendientes" : "transacciones";
+  if (dePapelera && coleccion === "transacciones") datos.recuperado = true;
+  if (!datos.creadoEn) datos.creadoEn = firebase.firestore.Timestamp.now();
+  const batch = window.FBase.db.batch();
+  batch.set(hogarRef().collection(coleccion).doc(id), datos);
+  batch.delete(hogarRef().collection("papelera").doc(id));
+  if (coleccion === "transacciones") ajustarSaldoLegado(batch, item, 1);
+  await confirmar(batch.commit());
+}
+
+async function listarPapelera(maximo = 30) {
+  const snap = await hogarRef().collection("papelera")
+    .orderBy("_eliminadoEn", "desc").limit(maximo).get();
+  return snap.docs.map(datosDe);
+}
+
+async function deleteTransaccion(id, motivo = "Eliminado en la app") {
+  const tx = Store.transacciones.find(t => t.id === id);
+  if (!tx) return null;
+  await aPapelera("transacciones", tx, motivo);
+  return tx;
+}
+
+// ---- Pendientes del correo ----
+// «Es el mismo»: el aviso se enlaza al movimiento que ya habían anotado, igual
+// que hace el script, para que ese correo no se use después contra otro gasto.
+// Devuelve la función que lo deshace, o null (y no toca nada) si ese movimiento
+// ya no está o ya quedó con otro aviso: entonces este es un gasto aparte.
+function anotadoDe(p) {
+  const tx = p.posibleDuplicadoDe && Store.transacciones.find(t => t.id === p.posibleDuplicadoDe);
+  return tx && !tx.gmailId ? tx : null;
+}
+
+async function enlazarPendiente(p) {
+  const tx = anotadoDe(p);
+  if (!tx) return null;
+  const datos = { gmailId: p.gmailId || p.id, vinculadoCorreo: true };
+  ["fuente", "comercio", "tarjeta", "buzon", "fechaAviso"].forEach(k => { if (p[k]) datos[k] = p[k]; });
+  const refTx = hogarRef().collection("transacciones").doc(tx.id);
+  const refP = hogarRef().collection("pendientes").doc(p.id);
+
+  const batch = window.FBase.db.batch();
+  batch.update(refTx, datos);
+  batch.delete(refP);
+  await confirmar(batch.commit());
+
+  return async () => {
+    const { id, ...original } = p;
+    const vuelta = window.FBase.db.batch();
+    vuelta.set(refP, original);
+    const quitar = {};
+    Object.keys(datos).forEach(k => {
+      quitar[k] = tx[k] === undefined ? firebase.firestore.FieldValue.delete() : tx[k];
+    });
+    vuelta.update(refTx, quitar);
+    await confirmar(vuelta.commit());
+  };
 }
 
 // ---- Reglas comercio → categoría ----
 // Misma normalización que el script de los correos (Correos.gs):
-// mayúsculas, sin tildes, sin números ni signos.
+// mayúsculas, sin tildes, sin números ni signos. «Compra con tarjeta» es lo
+// que se anota cuando el aviso no trae el comercio: no es un lugar, y no se
+// aprende nada de él.
 function claveComercio(comercio) {
-  return String(comercio || "")
+  const clave = String(comercio || "")
     .normalize("NFD").replace(/[̀-ͯ]/g, "")
     .toUpperCase()
     .replace(/[^A-Z ]+/g, " ")
@@ -285,6 +406,21 @@ function claveComercio(comercio) {
     .trim()
     .replace(/ /g, "_")
     .slice(0, 120);
+  return clave === "COMPRA_CON_TARJETA" ? "" : clave;
+}
+
+// Lo que se sabe hoy de un comercio (o null), para poder devolverlo igual
+function regla(comercio) {
+  const r = Store.reglas[claveComercio(comercio)];
+  return r ? { ...r } : null;
+}
+
+// «Deshacer»: la regla queda exactamente como estaba (o deja de existir)
+async function restaurarRegla(comercio, previa) {
+  const clave = claveComercio(comercio);
+  if (!clave) return;
+  const ref = hogarRef().collection("reglas").doc(clave);
+  await confirmar(previa ? ref.set(previa) : ref.delete());
 }
 
 async function guardarRegla(comercio, categoria) {
@@ -295,7 +431,20 @@ async function guardarRegla(comercio, categoria) {
     categoria,
     origen: "usuario",
     actualizado: firebase.firestore.FieldValue.serverTimestamp()
-  });
+  }, { merge: true });                 // no pisa «ambito» (personal / trabajo)
+}
+
+// Lo que respondieron sobre un comercio: "personal" → la próxima compra ahí
+// entra sola; "trabajo" → vuelve a preguntar, con esa pista.
+async function marcarAmbito(comercio, ambito) {
+  const clave = claveComercio(comercio);
+  if (!clave) return;
+  await hogarRef().collection("reglas").doc(clave).set({
+    comercio: String(comercio),
+    ambito,
+    ambitoVia: "usuario",
+    actualizado: firebase.firestore.FieldValue.serverTimestamp()
+  }, { merge: true });
 }
 
 // ---- Export / Import ----
@@ -370,10 +519,18 @@ Object.assign(Store, {
   deleteCuenta,
   addTransaccion,
   updateTransaccion,
+  categorizar,
   deleteTransaccion,
-  descartarPendiente,
+  aPapelera,
+  recuperar,
+  listarPapelera,
+  anotadoDe,
+  enlazarPendiente,
   claveComercio,
+  regla,
+  restaurarRegla,
   guardarRegla,
+  marcarAmbito,
   exportData,
   importData
 });

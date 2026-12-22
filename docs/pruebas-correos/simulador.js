@@ -1,4 +1,5 @@
-// Simulación local de Correos.gs: Gmail, Firestore, propiedades y correo de mentira.
+// Simulación local de Correos.gs: Gmail, Firestore, propiedades, correo y API de
+// Claude de mentira. mundo.claude(responder) pone la llave y contesta por Claude.
 const fs = require("fs");
 const vm = require("vm");
 
@@ -39,7 +40,8 @@ function crearMundo(fuente) {
   const props = new Map();
   const correos = [];
   const logs = [];
-  const llamadas = { firestore: 0, gmailList: 0, gmailGet: 0 };
+  const llamadas = { firestore: 0, gmailList: 0, gmailGet: 0, claude: [] };
+  let responder = null;            // cuerpo de la petición → { codigo, stop, texto }
 
   const resp = (codigo, cuerpo) => ({
     getResponseCode: () => codigo,
@@ -123,6 +125,14 @@ function crearMundo(fuente) {
     UrlFetchApp: {
       fetch(url, params) {
         if (url.startsWith(BASE)) return firestore(url.slice(BASE.length), params);
+        if (url === "https://api.anthropic.com/v1/messages" && responder) {
+          const cuerpo = JSON.parse(params.payload);
+          llamadas.claude.push({ cuerpo, headers: params.headers });
+          const r = responder(cuerpo);
+          return resp(r.codigo || 200, r.codigo && r.codigo !== 200 ? { type: "error", error: { type: "api_error" } }
+            : { stop_reason: r.stop || "end_turn", content: [{ type: "thinking", thinking: "" },
+              { type: "text", text: typeof r.texto === "string" ? r.texto : JSON.stringify(r.texto) }] });
+        }
         throw new Error("fetch inesperado: " + url);
       }
     },
@@ -136,7 +146,8 @@ function crearMundo(fuente) {
         llamadas.gmailGet++;
         const m = buzon.find(x => x.id === id);
         if (!m) throw new Error("no existe " + id);
-        const headers = Object.keys(m.headers).map(n => ({ name: n, value: m.headers[n] }));
+        // un encabezado puede venir varias veces (lista): en el orden del correo
+        const headers = Object.keys(m.headers).flatMap(n => [].concat(m.headers[n]).map(value => ({ name: n, value })));
         if (o && o.format === "metadata") {
           const quiero = (o.metadataHeaders || []).map(s => s.toLowerCase());
           return { id, labelIds: m.labelIds, internalDate: String(m.internalDate), payload: { headers: headers.filter(h => quiero.includes(h.name.toLowerCase())) } };
@@ -180,6 +191,7 @@ function crearMundo(fuente) {
     db, buzon, props, correos, logs, llamadas, set, api: ctx.__api,
     correr() { this.api.revisarCorreos(); },
     olvidarIds() { props.delete("corProcesados"); },
+    claude(fn) { responder = fn; props.set("ANTHROPIC_API_KEY", "llave-de-mentira"); },
     ver(col) {
       const pre = "/" + col + "/";
       return [...db.keys()].filter(k => k.startsWith(pre)).sort().map(k => {
@@ -196,7 +208,14 @@ function crearMundo(fuente) {
 const HN = d => { const l = new Date(d.getTime() - TZ_MS); const p = n => String(n).padStart(2, "0");
   return { y: l.getUTCFullYear(), mo: p(l.getUTCMonth() + 1), d: p(l.getUTCDate()), h: p(l.getUTCHours()), mi: p(l.getUTCMinutes()), s: p(l.getUTCSeconds()) }; };
 let serie = 0;
-function bacTarjeta({ cuando, comercio, monto, tarjeta = "MASTERCARD 1111", estado = "Aprobada", para = "hectorlcastro09@gmail.com", reenviadoDe = null, etiquetas = ["INBOX"], llega = null, id = null }) {
+// Lo que anota Gmail al recibir: si comprobó o no que salió del dominio del banco
+const AUTENTICO = (dominio, reenviado) => "mx.google.com;\r\n       dkim=pass header.i=@" + dominio + " header.s=s1 header.b=AbCd12;\r\n" +
+  (reenviado ? "       arc=pass (i=1 spf=pass spfdomain=" + dominio + " dkim=pass dkdomain=" + dominio + " dmarc=pass fromdomain=" + dominio + ");\r\n" : "") +
+  "       spf=pass (google.com: domain of avisos@" + dominio + " designates 192.0.2.7 as permitted sender) smtp.mailfrom=avisos@" + dominio + ";\r\n" +
+  "       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=" + dominio;
+const FALSO = "mx.google.com;\r\n       spf=pass (google.com: domain of x@malo.example designates 192.0.2.66 as permitted sender) smtp.mailfrom=x@malo.example;\r\n" +
+  "       dmarc=fail (p=REJECT sp=REJECT dis=QUARANTINE) header.from=baccredomatic.com";
+function bacTarjeta({ cuando, comercio, monto, tarjeta = "MASTERCARD 1111", estado = "Aprobada", para = "titular@ejemplo.com", reenviadoDe = null, etiquetas = ["INBOX"], llega = null, id = null, comprobado = null }) {
   const t = HN(cuando);
   const html = `<html><head><style>td{color:red}</style></head><body><table><tr><td><h2>BAC Credomatic Informa:</h2></td></tr>
 <tr><td><h2>${tarjeta}</h2></td></tr><tr><td><p>Estimado cliente, notificamos que se ha realizado la siguiente transacci&oacute;n con su tarjeta. A continuaci&oacute;n el detalle de la misma.</p></td></tr>
@@ -204,23 +223,24 @@ function bacTarjeta({ cuando, comercio, monto, tarjeta = "MASTERCARD 1111", esta
 <table><tr><th>Comercio</th><th>Monto</th></tr><tr><td>${comercio}</td><td>${monto}</td></tr></table>
 <table><tr><th>Horario</th></tr><tr><td>${t.y}/${t.mo}/${t.d}-${t.h}:${t.mi}:${t.s}</td></tr></table>
 <table><tr><th>Tipo de compra</th><th>Estado</th></tr><tr><td>Tarjeta Presente</td><td>${estado}</td></tr></table></body></html>`;
-  const headers = { From: "BAC Credomatic <notificacion_hn@baccredomatic.com>", To: para, Subject: "BAC Credomatic Informa" };
-  if (reenviadoDe) { headers["X-Forwarded-To"] = "hectorlcastro09@gmail.com"; headers["X-Forwarded-For"] = reenviadoDe + " hectorlcastro09@gmail.com"; }
+  const headers = { "Authentication-Results": comprobado || AUTENTICO("baccredomatic.com", !!reenviadoDe),
+    From: "BAC Credomatic <notificacion_hn@baccredomatic.com>", To: para, Subject: "BAC Credomatic Informa" };
+  if (reenviadoDe) { headers["X-Forwarded-To"] = "titular@ejemplo.com"; headers["X-Forwarded-For"] = reenviadoDe + " titular@ejemplo.com"; }
   return { id: id || "m" + String(++serie).padStart(15, "0"), internalDate: (llega || new Date(cuando.getTime() + 20000)).getTime(), labelIds: etiquetas, headers, html };
 }
-function bacCuenta({ cuando, monto, cuenta = "2222", para = "hectorlcastro09@gmail.com", reenviadoDe = null, id = null }) {
+function bacCuenta({ cuando, monto, cuenta = "2222", para = "titular@ejemplo.com", reenviadoDe = null, id = null }) {
   const t = HN(cuando);
   const html = `<html><body><table><tr><td>Hola CLIENTE ,</td></tr><tr><td>Se ha realizado una transacci&oacute;n por</td><td>LPS ${monto}</td></tr></table>
 <p>Estimado(a) CLIENTE BAC Credomatic le informa que se ha realizado una transacci&oacute;n en su cuenta en LPS, n&uacute;mero *****${cuenta}, por un monto de ${monto} LPS.</p>
 <table><tr><td>Fecha</td><td>${t.d}/${t.mo}/${t.y} a las ${t.h}:${t.mi}:${t.s}</td></tr><tr><td>Monto enviado</td><td>${monto} LPS.</td></tr></table></body></html>`;
   const headers = { From: "BAC Honduras <alerta@baccredomatic.com>", To: para, Subject: "Notificación Movimiento Monetario" };
-  if (reenviadoDe) headers["X-Forwarded-For"] = reenviadoDe + " hectorlcastro09@gmail.com";
+  if (reenviadoDe) headers["X-Forwarded-For"] = reenviadoDe + " titular@ejemplo.com";
   return { id: id || "m" + String(++serie).padStart(15, "0"), internalDate: cuando.getTime() + 20000, labelIds: ["INBOX"], headers, html };
 }
 function daviTarjeta({ cuando, comercio, monto, tarjeta = "4444" }) {
   const html = `<html><body><p>Le informamos que su tarjeta Davivienda No. ${tarjeta} fue utilizada recientemente en ${comercio} HN, por un monto de ${monto} Lempiras.</p></body></html>`;
   return { id: "m" + String(++serie).padStart(15, "0"), internalDate: cuando.getTime(), labelIds: ["INBOX"],
-    headers: { From: "Davivienda <honduras.alertastarjetas@davivienda.com.hn>", To: "hectorlcastro09@gmail.com", Subject: "Notificación de transacción" }, html };
+    headers: { From: "Davivienda <honduras.alertastarjetas@davivienda.com.hn>", To: "titular@ejemplo.com", Subject: "Notificación de transacción" }, html };
 }
 
-module.exports = { crearMundo, bacTarjeta, bacCuenta, daviTarjeta, tip };
+module.exports = { crearMundo, bacTarjeta, bacCuenta, daviTarjeta, tip, AUTENTICO, FALSO };

@@ -3,10 +3,11 @@
 //   node docs/pruebas-correos/casos.js docs/correos-automaticos.gs
 // Debe terminar en «todo bien». Los correos, tarjetas y cuentas son inventados.
 const fs = require("fs");
-const { crearMundo, bacTarjeta, bacCuenta, daviTarjeta } = require("./simulador.js");
+const { crearMundo, bacTarjeta, bacCuenta, daviTarjeta, AUTENTICO, FALSO } = require("./simulador.js");
 const fuente = fs.readFileSync(process.argv[2], "utf8");
 const esNuevo = /corMismoAviso_/.test(fuente);
-const SONIA = "soniag.chinchilla@gmail.com";
+// el buzón que reenvía sus avisos, tal como está en COR_BUZONES del script
+const SONIA = (fuente.match(/correo: "([^"]+)", nombre: "Sonia"/) || [])[1] || "otro@ejemplo.com";
 const hace = min => new Date(Math.floor((Date.now() - min * 60000) / 1000) * 1000);
 const out = {};
 let fallos = 0;
@@ -139,6 +140,170 @@ const manual = (m, id, o) => m.set("/transacciones/" + id, Object.assign({ tipo:
 // ---- T16: cierre sin nada que avisar → sin correo
 { const m = crearMundo(fuente); m.api.cierreDiario(); out.T16 = resumen(m);
   ok("T16", m.correos.length === 0, "sin correo si no hubo nada"); }
+
+// ====== ¿Gasto de la familia o del trabajo? ======
+const regla = (m, clave) => m.ver("reglas").find(r => r.id === clave);
+// ---- T18: comercio nuevo y normal → entra solo, con su categoría
+{ const m = crearMundo(fuente);
+  m.claude(() => ({ texto: { categoria: "Restaurante", ambito: "personal", motivo: "" } }));
+  m.buzon.push(bacTarjeta({ cuando: hace(30), comercio: "CAFE NUEVO", monto: "L 120" }));
+  m.correr(); const r = out.T18 = resumen(m);
+  ok("T18", r.tx.length === 1 && /Restaurante/.test(r.tx[0]) && r.pend.length === 0, "entra directo con categoría");
+  ok("T18", regla(m, "CAFE_NUEVO") && regla(m, "CAFE_NUEVO").origen === "ia" && !regla(m, "CAFE_NUEVO").ambito, "recuerda la categoría y nada más");
+  const { cuerpo, headers } = m.llamadas.claude[0];
+  ok("T18", !("temperature" in cuerpo) && headers["anthropic-version"] === "2026-10-21", "petición válida para la versión de la API");
+  ok("T18", cuerpo.output_config.format.schema.required.join() === "categoria,ambito,motivo", "pide categoría, ámbito y motivo");
+  // la segunda compra ahí ya no pregunta a Claude
+  m.buzon.push(bacTarjeta({ cuando: hace(20), comercio: "CAFE NUEVO", monto: "L 90" }));
+  m.correr(); ok("T18", m.llamadas.claude.length === 1 && m.ver("transacciones").length === 2, "la segunda usa la regla");
+}
+// ---- T19: señal de trabajo → por confirmar, con pista y categoría sugerida
+{ const m = crearMundo(fuente); const c = hace(30);
+  m.claude(() => ({ texto: { categoria: "Gastos médicos", ambito: "duda", motivo: "Vende equipo para clínicas" } }));
+  m.buzon.push(bacTarjeta({ cuando: c, comercio: "DEPOSITO DENTAL Q", monto: "L 3480.50", tarjeta: "AMEX 3333", para: SONIA, reenviadoDe: SONIA }));
+  m.correr(); const r = out.T19 = resumen(m); const p = m.ver("pendientes")[0];
+  ok("T19", r.tx.length === 0 && r.pend.length === 1, "no suma hasta que respondan");
+  ok("T19", p && p.motivo === "trabajo" && p.pista === "Vende equipo para clínicas" && p.categoriaSugerida === "Gastos médicos" && p.buzon === "Sonia", "motivo, pista y categoría");
+  ok("T19", m.correos.length === 0, "sin aviso de egreso todavía");
+  // el mismo cargo en otro correo no crea otro; otra compra ahí también pregunta, sin llamar a Claude
+  m.buzon.push(bacTarjeta({ cuando: c, comercio: "DEPOSITO DENTAL Q", monto: "L 3480.50", tarjeta: "AMEX 3333", para: SONIA }));
+  m.correr(); ok("T19", m.ver("pendientes").length === 1, "repetido: sigue 1");
+  m.buzon.push(bacTarjeta({ cuando: hace(10), comercio: "DEPOSITO DENTAL Q", monto: "L 200" }));
+  m.correr(); ok("T19", m.ver("pendientes").length === 2 && m.llamadas.claude.length === 1, "otra compra ahí también pregunta");
+}
+// ---- T20: ya respondieron en la app
+{ const m = crearMundo(fuente);
+  m.claude(() => { throw new Error("no debía preguntar"); });
+  m.set("/reglas/DEPOSITO_DENTAL_Q", { comercio: "DEPOSITO DENTAL Q", categoria: "Gastos médicos", origen: "usuario", ambito: "personal", ambitoVia: "usuario" });
+  m.set("/reglas/REPUESTOS_Q", { comercio: "REPUESTOS Q", categoria: "Otros", origen: "usuario", ambito: "trabajo", ambitoVia: "usuario" });
+  m.set("/reglas/SUPER_Q", { comercio: "SUPER Q", categoria: "Supermercado", origen: "ia" });
+  m.buzon.push(bacTarjeta({ cuando: hace(40), comercio: "DEPOSITO DENTAL Q", monto: "L 100" }));
+  m.buzon.push(bacTarjeta({ cuando: hace(35), comercio: "REPUESTOS Q", monto: "L 200" }));
+  m.buzon.push(bacTarjeta({ cuando: hace(30), comercio: "SUPER Q", monto: "L 300" }));
+  m.correr(); const r = out.T20 = resumen(m);
+  ok("T20", r.tx.length === 2 && r.tx.some(t => /DEPOSITO DENTAL Q/.test(t)) && r.tx.some(t => /SUPER Q/.test(t)), "«es nuestro» y lo de siempre entran solos");
+  ok("T20", r.pend.length === 1 && /REPUESTOS Q/.test(r.pend[0]) && /La última vez/.test(m.ver("pendientes")[0].pista), "«del trabajo» vuelve a preguntar, con esa pista");
+}
+// ---- T21: regla solo con ámbito (sin categoría): Claude pone la categoría y manda lo que ustedes dijeron
+{ const m = crearMundo(fuente);
+  m.claude(c => ({ texto: { categoria: "Otros", ambito: /NUESTRO Q/.test(c.messages[0].content) ? "duda" : "personal", motivo: "x" } }));
+  m.set("/reglas/NUESTRO_Q", { comercio: "NUESTRO Q", ambito: "personal", ambitoVia: "usuario" });
+  m.set("/reglas/TRABAJO_Q", { comercio: "TRABAJO Q", ambito: "trabajo", ambitoVia: "usuario" });
+  m.buzon.push(bacTarjeta({ cuando: hace(40), comercio: "NUESTRO Q", monto: "L 100" }));
+  m.buzon.push(bacTarjeta({ cuando: hace(35), comercio: "TRABAJO Q", monto: "L 200" }));
+  m.correr(); const r = out.T21 = resumen(m);
+  ok("T21", r.tx.length === 1 && /NUESTRO Q/.test(r.tx[0]) && r.pend.length === 1 && /TRABAJO Q/.test(r.pend[0]), "manda la respuesta de ustedes");
+  ok("T21", regla(m, "NUESTRO_Q").ambito === "personal" && regla(m, "NUESTRO_Q").categoria === "Otros" && regla(m, "TRABAJO_Q").ambito === "trabajo", "no se pisa el ámbito");
+  const s = m.llamadas.claude[0].cuerpo.system;
+  ok("T21", /NUESTRO Q → era de la familia/.test(s) && /TRABAJO Q → era del trabajo/.test(s), "Claude ve lo que ya respondieron");
+}
+// ---- T22: Claude falla, declina o se corta → entra solo, sin categoría (nunca se pierde un gasto)
+[["error 529", { codigo: 529 }], ["declinó", { stop: "refusal", texto: "" }], ["cortada", { stop: "max_tokens", texto: '{"categoria":"Rest' }],
+  ["categoría inventada", { texto: { categoria: "Marcianos", ambito: "personal", motivo: "" } }]].forEach(([caso, respuesta]) => {
+  const m = crearMundo(fuente); m.claude(() => respuesta);
+  m.buzon.push(bacTarjeta({ cuando: hace(30), comercio: "TIENDA RARA", monto: "L 75" }));
+  m.correr(); const r = resumen(m);
+  ok("T22", r.tx.length === 1 && /Sin categoría/.test(r.tx[0]) && r.pend.length === 0 && !regla(m, "TIENDA_RARA"), caso + ": entra sin categoría");
+});
+// ---- T23: el motivo queda escrito en cada pendiente
+{ const m = crearMundo(fuente); const c = hace(60);
+  m.claude(() => ({ texto: { categoria: "Otros", ambito: "duda", motivo: "x" } }));
+  manual(m, "man1", { monto: 464, fecha: c });
+  m.buzon.push(bacTarjeta({ cuando: c, comercio: "PACER", monto: "L 464.11" }));
+  m.buzon.push(bacCuenta({ cuando: hace(20), monto: "400.00" }));
+  m.correr(); const mot = m.ver("pendientes").map(p => p.motivo).sort().join();
+  ok("T23", mot === "repetido,transferencia", "motivos: " + mot);
+  ok("T23", /ya lo anotaron/.test(m.ver("pendientes").find(p => p.motivo === "repetido").pista), "en los parecidos manda la pista del que ya anotaron");
+}
+// ---- T24: «es otro gasto» → el cierre de la noche no quita ninguno
+{ const m = crearMundo(fuente); const c = hace(180);
+  m.buzon.push(bacTarjeta({ cuando: c, comercio: "CAFE W", monto: "L 85", id: "uno" }));
+  m.correr();
+  manual(m, "man1", { monto: 85, fecha: c, noEsElMismo: ["auto_uno"] });
+  m.api.cierreDiario(); let r = out.T24 = resumen(m);
+  ok("T24", r.tx.length === 2 && r.papelera.length === 0 && r.correos.length === 0, "anotado con «Registrar igual»: quedan los dos y no avisa");
+  ok("T24", r.estado.cierre === "sin duplicados", "estado del cierre: " + r.estado.cierre);
+  // llega otro cargo igual: ESE sí es el anotado a mano
+  m.buzon.push(bacTarjeta({ cuando: new Date(c.getTime() + 600000), comercio: "CAFE W", monto: "L 85", id: "dos" }));
+  m.correr(); r = resumen(m);
+  ok("T24", r.tx.length === 2 && m.ver("transacciones").find(t => t.id === "man1").gmailId === "dos", "el segundo aviso sí se enlaza al de mano");
+}
+{ const m = crearMundo(fuente); const c = hace(180);
+  // confirmado desde un «repetido» respondiendo que es otro (la marca va en el del banco)
+  manual(m, "man1", { monto: 464, fecha: c, cuenta: "Efectivo" });
+  m.set("/transacciones/auto_p", { tipo: "egreso", persona: "hs", moneda: "HNL", monto: 464.11, montoOriginal: 464.11, categoria: "Restaurante", cuenta: "BAC Credomatic",
+    fecha: c, creadoEn: new Date(), origen: "correo", gmailId: "p", comercio: "PACER", noEsElMismo: ["man1"] });
+  m.api.cierreDiario(); const r = resumen(m);
+  ok("T24", r.tx.length === 2 && r.correos.length === 0, "parecidos ya respondidos: no los vuelve a preguntar");
+}
+// ---- T25: sin esa respuesta, el cierre sigue quitando el duplicado
+{ const m = crearMundo(fuente); const c = hace(180);
+  m.buzon.push(bacTarjeta({ cuando: c, comercio: "CAFE W", monto: "L 85", id: "uno" })); m.correr();
+  manual(m, "man1", { monto: 85, fecha: c, noEsElMismo: ["auto_otro"] });
+  m.api.cierreDiario(); const r = out.T25 = resumen(m);
+  ok("T25", r.tx.length === 1 && /^man1/.test(r.tx[0]) && r.papelera.length === 1, "la marca de OTRO aviso no lo protege");
+  ok("T25", r.estado.cierre === "1 duplicado quitado", "estado del cierre: " + r.estado.cierre);
+}
+
+// ---- T26: lo que recuperaron de la papelera no se vuelve a quitar
+{ const m = crearMundo(fuente); const c = hace(180);
+  const dos = (extra) => { m.db.clear(); const t = new Date();
+    manual(m, "a", { monto: 50, fecha: c, creadoEn: t }); manual(m, "b", Object.assign({ monto: 50, fecha: c, creadoEn: new Date(t.getTime() + 3000) }, extra)); m.api.cierreDiario(); return m.ver("transacciones").length; };
+  ok("T26", dos({}) === 1, "doble toque: queda uno");
+  ok("T26", dos({ recuperado: true }) === 2, "recuperado de la papelera: quedan los dos");
+}
+
+// ---- T27: a ese cargo ya le dijeron que no; llega otra copia del aviso → no vuelve a entrar
+{ const m = crearMundo(fuente); const c = hace(90), c2 = hace(80), c3 = hace(70);
+  // como lo deja la app: el pendiente (o el egreso) pasa entero a «papelera»
+  const descartar = (col, id) => { const f = m.db.get("/" + col + "/" + id);
+    m.set("/papelera/" + id, { _coleccion: col, _motivo: "x", _eliminadoEn: new Date() });
+    m.db.set("/papelera/" + id, Object.assign({}, f, m.db.get("/papelera/" + id))); m.db.delete("/" + col + "/" + id); };
+  m.claude(p => ({ texto: { categoria: "Otros", ambito: /REPUESTOS/.test(p.messages[0].content) ? "duda" : "personal", motivo: "x" } }));
+  m.buzon.push(bacTarjeta({ cuando: c, comercio: "REPUESTOS Q", monto: "L 900", id: "a1" }));      // por confirmar
+  m.buzon.push(bacCuenta({ cuando: c2, monto: "400.00", id: "b1" }));                              // por confirmar
+  m.buzon.push(bacTarjeta({ cuando: c3, comercio: "TIENDA Q", monto: "L 250", id: "c1" }));        // entró sola
+  m.correr();
+  ok("T27", m.ver("pendientes").length === 2 && m.ver("transacciones").length === 1, "punto de partida");
+  descartar("pendientes", "auto_a1"); descartar("pendientes", "auto_b1"); descartar("transacciones", "auto_c1");
+  m.buzon.push(bacTarjeta({ cuando: c, comercio: "REPUESTOS Q", monto: "L 900", id: "a2", reenviadoDe: SONIA }));
+  m.buzon.push(bacCuenta({ cuando: c2, monto: "400.00", id: "b2", reenviadoDe: SONIA }));
+  m.buzon.push(bacTarjeta({ cuando: c3, comercio: "TIENDA Q", monto: "L 250", id: "c2", reenviadoDe: SONIA }));
+  m.correr(); const r = out.T27 = resumen(m);
+  ok("T27", r.tx.length === 0 && r.pend.length === 0, "las copias no entran (hay " + r.tx.length + " y " + r.pend.length + ")");
+  ok("T27", /3 aviso\(s\) repetido/.test(r.estado.resumen), "el estado lo dice: " + r.estado.resumen);
+  // un cargo distinto en el mismo lugar sí entra
+  m.buzon.push(bacTarjeta({ cuando: new Date(c3.getTime() + 60000), comercio: "TIENDA Q", monto: "L 250", id: "c3" }));
+  m.correr(); ok("T27", m.ver("transacciones").length === 1, "otra compra igual un minuto después sí se cuenta");
+}
+// ---- T28: una imitación del banco en Spam: nunca se les pide sacarla de ahí
+{ const enSpam = comprobado => ({ cuando: hace(30), comercio: "TIENDA S", monto: "L 700", etiquetas: ["SPAM"], comprobado });
+  const cierre = (...avisos) => { const m = crearMundo(fuente); avisos.forEach(a => m.buzon.push(bacTarjeta(enSpam(a)))); m.api.cierreDiario(); return m; };
+  // Gmail pone su veredicto arriba; lo que el correo traiga escrito queda debajo
+  const imitaciones = { "no pasa DMARC": FALSO, "trae escrito un veredicto falso": [FALSO, AUTENTICO("baccredomatic.com")],
+    "lo cuela en otro dato": FALSO.replace("smtp.mailfrom=x@malo.example", 'smtp.mailfrom="x; dmarc=pass header.from=baccredomatic.com"@malo.example'),
+    "lo cuela cerrando el paréntesis": FALSO.replace("domain of x@", 'domain of "x) ; dmarc=pass header.from=baccredomatic.com (y"@'),
+    "lo cuela como un dato más": FALSO.replace("domain of x@", 'domain of "x) ; dmarc=pass header.from=baccredomatic.com; (y"@'),
+    "comprobado, pero de otro dominio": AUTENTICO("malo.example"), "otro dominio que termina igual": AUTENTICO("xbaccredomatic.com"),
+    "el veredicto no es de Gmail": AUTENTICO("baccredomatic.com").replace("mx.google.com", "mx.malo.example") };
+  Object.keys(imitaciones).forEach(k => { const m = cierre(imitaciones[k]);
+    ok("T28", m.correos.length === 0 && /1 en Spam sin comprobar/.test(m.estado().cierre) && !/del banco en Spam/.test(m.estado().cierre), k + ": " + m.estado().cierre); });
+  const m = cierre(FALSO, null); const cuerpo = (m.correos[0] || { body: "" }).body; out.T28 = { correo: cuerpo, estado: m.estado() };
+  ok("T28", m.correos.length === 1 && /mandó 1 aviso/.test(cuerpo) && /OJO: también hay 1 correo que dice ser/.test(cuerpo), "uno bueno y uno falso: pide el bueno y advierte del otro");
+  m.logs.length = 0; m.buzon.forEach(x => { x.headers.To = SONIA; }); m.api.probarAvisosReenviados();
+  ok("T28", m.logs.some(l => /EN SPAM \(Gmail no comprobó/.test(l)) && m.logs.some(l => /1 cayeron en Spam/.test(l) && /esos déjenlos ahí/.test(l)), "la utilidad los distingue");
+}
+// ---- T29: el aviso no dice el comercio → entra sin categoría y no enseña nada
+{ const m = crearMundo(fuente);
+  m.claude(() => { throw new Error("no debía preguntar"); });
+  m.set("/reglas/COMPRA_CON_TARJETA", { comercio: "Compra con tarjeta", categoria: "Restaurante", origen: "usuario", ambito: "trabajo", ambitoVia: "usuario" });
+  manual(m, "man1", { monto: 60, fecha: hace(300) });
+  m.buzon.push(bacTarjeta({ cuando: hace(300), comercio: "", monto: "L 60" }));      // se enlaza al anotado a mano
+  m.buzon.push(bacTarjeta({ cuando: hace(30), comercio: "", monto: "L 75" }));
+  m.correr(); const r = out.T29 = resumen(m);
+  ok("T29", r.pend.length === 0 && r.tx.length === 2 && r.tx.some(t => /\|75\|.*Sin categoría\|correo\|Compra con tarjeta/.test(t)), "entra sin categoría y sin preguntar: " + r.tx.join(" / ") + r.pend.join());
+  ok("T29", regla(m, "COMPRA_CON_TARJETA").actualizado === undefined, "no aprende de «Compra con tarjeta»");
+}
 
 if (process.argv[3]) fs.writeFileSync(process.argv[3], JSON.stringify(out, null, 1));
 console.log((esNuevo ? "NUEVO" : "ACTUAL") + ": " + (fallos ? fallos + " fallo(s)" : "todo bien"));

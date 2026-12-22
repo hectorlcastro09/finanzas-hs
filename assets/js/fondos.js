@@ -1,11 +1,12 @@
 /* =============================================================
-   fondos.js — Fotos de la familia (v3)
+   fondos.js — Fotos de la familia (v3.1)
    - Viven en Firestore (hogar/{id}/fondos) como data-URLs JPEG,
      privadas tras el login; enablePersistence las cachea offline.
      NUNCA en el repositorio (es público).
    - Inicio: tarjeta grande de fotos que cambia cada ~3 s, con barra
      de progreso tipo "historias" y acercamiento suave hacia las caras
      (campo opcional foco = {x, y} en fracciones; si no, 50 % / 40 %).
+     Se elige tocando la foto en Ajustes → Fotos.
      Tocar la foto: lado izquierdo = anterior, derecho = siguiente.
    - Fondo de toda la app: la misma foto muy difuminada (se hace con
      una miniatura de 48 px, así no pesa).
@@ -15,7 +16,7 @@
 
 (function () {
 
-  const MAX_FONDOS = 16;
+  const MAX_FONDOS = 24;
   const MAX_DATAURL_CHARS = 680000;   // ~510 KB binarios; límite Firestore 1 MiB/doc
   const SLIDE_MS = 3000;              // pedido: cambiar cada 2–3 segundos
   const SLIDE_MS_SUAVE = 7000;        // con "reducir movimiento" del teléfono
@@ -58,6 +59,7 @@
       renderGrid();
       // re-arrancar solo si cambió el conjunto (no por un cambio de foco)
       if (F.items.map(f => f.id).join(",") !== antes) reiniciar();
+      else recentrar();
     }, err => console.warn("fondos listener:", err));
 
     document.addEventListener("visibilitychange", evaluarPausa);
@@ -157,6 +159,17 @@
     });
   }
 
+  // La foto que se está viendo, con el centro que acaban de elegir
+  function recentrar() {
+    const item = F.items[F.idx];
+    if (!item || !F.pintada) return;
+    const p = foco(item);
+    const pos = `${(p.x * 100).toFixed(1)}% ${(p.y * 100).toFixed(1)}%`;
+    const hero = heroCapas[F.hero], bg = bgCapas[F.bg];
+    if (hero) { hero.style.backgroundPosition = pos; hero.style.transformOrigin = pos; }
+    if (bg) bg.style.backgroundPosition = pos;
+  }
+
   function foco(item) {
     const f = item.foco || {};
     const x = Number(f.x), y = Number(f.y);
@@ -195,7 +208,7 @@
         entra.classList.remove("kb");
         void entra.offsetWidth;                   // reinicia el acercamiento
         entra.classList.add("visible", "kb");
-        if (n > 1) sale.classList.remove("visible");
+        sale.classList.remove("visible");
         F.hero = 1 - F.hero;
       }
 
@@ -206,7 +219,7 @@
         bgEntra.style.backgroundImage = `url("${mini}")`;
         bgEntra.style.backgroundPosition = pos;
         bgEntra.classList.add("visible");
-        if (n > 1) bgSale.classList.remove("visible");
+        bgSale.classList.remove("visible");
         F.bg = 1 - F.bg;
       }
 
@@ -262,18 +275,59 @@
       div.className = "fondo-thumb";
       const p = foco(f);
       div.innerHTML = `
-        <img src="${f.data}" alt="" loading="lazy" style="object-position:${(p.x * 100).toFixed(1)}% ${(p.y * 100).toFixed(1)}%" />
-        <button type="button" class="fondo-del" title="Quitar foto" aria-label="Quitar foto">✕</button>`;
-      div.querySelector(".fondo-del").addEventListener("click", () => {
-        window.UI.confirmModal("Quitar foto", "¿Quitar esta foto de la app en ambos teléfonos?", async () => {
-          try { await col().doc(f.id).delete(); window.UI.toast("Foto quitada", "success"); }
-          catch (e) { window.UI.toast("Error: " + e.message, "error"); }
-        }, { okText: "Quitar" });
-      });
+        <button type="button" class="fondo-ver" aria-label="Centrar o quitar esta foto">
+          <img src="${f.data}" alt="" loading="lazy" style="object-position:${(p.x * 100).toFixed(1)}% ${(p.y * 100).toFixed(1)}%" />
+        </button>`;
+      div.firstElementChild.addEventListener("click", () => abrirFoto(f));
       grid.appendChild(div);
     });
     if (hint) hint.textContent = `${F.items.length} de ${MAX_FONDOS} fotos`;
   }
+
+  // ---------- Centrar o quitar una foto ----------
+  let abierta = null;                       // { id, x, y } mientras la hoja está abierta
+
+  function moverPunto(x, y) {
+    abierta.x = Math.min(1, Math.max(0, x));
+    abierta.y = Math.min(1, Math.max(0, y));
+    const i = document.getElementById("foto-punto");
+    i.style.left = (abierta.x * 100).toFixed(1) + "%";
+    i.style.top = (abierta.y * 100).toFixed(1) + "%";
+  }
+
+  function abrirFoto(f) {
+    const p = foco(f);
+    abierta = { id: f.id };
+    document.getElementById("foto-img").src = f.data;
+    moverPunto(p.x, p.y);
+    window.UI.openModal("modal-foto");
+  }
+
+  document.getElementById("foto-centrar")?.addEventListener("click", (e) => {
+    if (!abierta) return;
+    const r = document.getElementById("foto-img").getBoundingClientRect();
+    moverPunto((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  });
+
+  document.getElementById("foto-guardar")?.addEventListener("click", () => {
+    if (!abierta) return;
+    const { id, x, y } = abierta;
+    // sin esperar al servidor: queda en el teléfono y se sincroniza solo
+    col().doc(id).update({ foco: { x: Number(x.toFixed(3)), y: Number(y.toFixed(3)) } })
+      .catch(e => window.UI.toast("Error: " + e.message, "error"));
+    window.UI.closeModal("modal-foto");
+    window.UI.toast("Foto centrada ✓", "success");
+  });
+
+  document.getElementById("foto-quitar")?.addEventListener("click", () => {
+    if (!abierta) return;
+    const { id } = abierta;
+    window.UI.confirmModal("Quitar foto", "¿Quitar esta foto de la app en ambos teléfonos? No se puede recuperar desde aquí.", async () => {
+      window.UI.closeModal("modal-foto");
+      try { await col().doc(id).delete(); window.UI.toast("Foto quitada", "success"); }
+      catch (e) { window.UI.toast("Error: " + e.message, "error"); }
+    }, { okText: "Quitar" });
+  });
 
   function compressFile(file) {
     return new Promise((resolve, reject) => {

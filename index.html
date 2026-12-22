@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="assets/css/style.css?v=5" />
+  <link rel="stylesheet" href="assets/css/style.css?v=6" />
 </head>
 <body>
 
@@ -106,16 +106,16 @@
           <span class="ms-titulo">Este mes · <span id="ms-mes"></span></span>
           <span class="ms-cols">
             <span class="ms-col"><small>Ingresos</small><strong id="ms-ing" class="pos">L 0</strong></span>
-            <span class="ms-col"><small>Egresos</small><strong id="ms-egr" class="neg">L 0</strong></span>
+            <span class="ms-col"><small>Egresos</small><strong id="ms-egr">L 0</strong></span>
             <span class="ms-col"><small>Balance</small><strong id="ms-bal">L 0</strong></span>
           </span>
         </button>
 
-        <!-- Aviso de lo que entró solo desde los correos del banco -->
+        <!-- Solo lo del banco que espera una respuesta (¿es gasto de ustedes?) -->
         <button type="button" class="auto-banner hidden" id="auto-banner">
-          <span class="ab-icono" aria-hidden="true">⚡</span>
+          <span class="ab-icono" aria-hidden="true">?</span>
           <span class="ab-cuerpo">
-            <strong>Del banco</strong>
+            <strong class="ab-titulo"></strong>
             <span class="ab-texto"></span>
           </span>
           <span class="ab-flecha" aria-hidden="true">›</span>
@@ -167,71 +167,78 @@
         </select>
       </div>
 
-      <div class="kpi-grid">
-        <div class="kpi-card kpi-primary">
-          <div class="kpi-label">Balance del período</div>
-          <div class="kpi-value" id="kpi-cash">L. 0.00</div>
-          <div class="kpi-sub" id="kpi-cash-sub">ingresos − egresos</div>
+      <!-- Presupuesto: solo con «Mes actual» -->
+      <div class="card presu-card hidden" id="presu-card">
+        <div class="presu-head">
+          <h3 id="presu-titulo">Presupuesto</h3>
+          <strong id="presu-pct">0 %</strong>
         </div>
-        <div class="kpi-card kpi-income">
-          <div class="kpi-label">Ingresos</div>
-          <div class="kpi-value" id="kpi-income">L. 0.00</div>
-          <div class="kpi-sub" id="kpi-income-sub">del período</div>
-        </div>
-        <div class="kpi-card kpi-expense">
-          <div class="kpi-label">Egresos</div>
-          <div class="kpi-value" id="kpi-expense">L. 0.00</div>
-          <div class="kpi-sub" id="kpi-expense-sub">del período</div>
-        </div>
-        <div class="kpi-card kpi-profit">
-          <div class="kpi-label">Ahorro / Pérdida</div>
-          <div class="kpi-value" id="kpi-profit">0%</div>
-          <div class="kpi-sub" id="kpi-profit-sub">vs ingresos</div>
+        <div class="medidor" id="presu-barra" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-labelledby="presu-titulo"><i></i><b id="presu-marca" class="hidden"></b></div>
+        <p class="muted small" id="presu-texto"></p>
+      </div>
+
+      <div class="kpi-card kpi-primary" id="kpi-principal">
+        <div class="kpi-label">Balance del período</div>
+        <div class="kpi-value" id="kpi-cash">L 0.00</div>
+        <div class="kpi-sub" id="kpi-cash-sub"></div>
+        <div class="kpi-dos">
+          <span><small>Ingresos</small><strong id="kpi-income">L 0</strong></span>
+          <span><small>Egresos</small><strong id="kpi-expense">L 0</strong></span>
         </div>
       </div>
 
       <div class="chart-grid">
         <div class="chart-card">
-          <h3 id="chart-monthly-title">Por mes</h3>
-          <canvas id="chart-monthly"></canvas>
+          <h3>En qué se fue el dinero</h3>
+          <ul class="cat-barras" id="chart-categories"></ul>
+          <button type="button" class="link-btn hidden" id="cat-ver-todas"></button>
         </div>
         <div class="chart-card">
-          <h3>Ingresos vs Egresos (6 meses)</h3>
-          <canvas id="chart-trend"></canvas>
+          <h3 id="chart-monthly-title">Mes a mes</h3>
+          <div class="chart-caja"><canvas id="chart-monthly" role="img" aria-label="Ingresos y egresos de cada mes"></canvas></div>
+          <details class="chart-tabla"><summary>Ver en tabla</summary><div id="tabla-monthly"></div></details>
         </div>
         <div class="chart-card">
-          <h3>Egresos por categoría</h3>
-          <canvas id="chart-categories"></canvas>
-        </div>
-        <div class="chart-card">
-          <h3>Ingresos y egresos por banco</h3>
-          <canvas id="chart-accounts"></canvas>
+          <h3>Por banco</h3>
+          <div class="chart-caja" id="caja-accounts"><canvas id="chart-accounts" role="img" aria-label="Ingresos y egresos por banco"></canvas></div>
+          <details class="chart-tabla"><summary>Ver en tabla</summary><div id="tabla-accounts"></div></details>
         </div>
       </div>
     </section>
 
     <!-- ===== Movimientos ===== -->
     <section id="view-movimientos" class="view-content">
-      <div class="page-title">
-        <h2>Movimientos</h2>
-        <span class="muted small" id="movs-count"></span>
+      <h2 class="sr-only">Movimientos</h2>
+      <div class="mov-barra">
+        <button type="button" class="btn-redondo" id="mes-ant" aria-label="Mes anterior">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <label class="mes-sel" id="mes-sel">
+          <span id="mes-label"></span>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.6" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          <select id="mes-select" aria-label="Mes que se muestra"></select>
+        </label>
+        <button type="button" class="btn-redondo" id="mes-sig" aria-label="Mes siguiente">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M9 5l7 7-7 7"/></svg>
+        </button>
+        <button type="button" class="btn-redondo" id="btn-buscar" aria-label="Buscar" aria-expanded="false" aria-controls="buscador">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        </button>
+      </div>
+      <div class="buscador hidden" id="buscador">
+        <input type="search" id="mov-buscar" placeholder="Comercio, categoría, banco o monto" aria-label="Buscar movimientos" enterkeyhint="search" autocomplete="off" />
       </div>
 
-      <div class="tabs tabs-4">
-        <button class="tab active" data-tx-filter="all">Todos</button>
-        <button class="tab" data-tx-filter="ingreso">Ingresos</button>
-        <button class="tab" data-tx-filter="egreso">Egresos</button>
-        <button class="tab" data-tx-filter="auto">⚡ Auto</button>
+      <div class="filtros" aria-label="Filtros">
+        <button type="button" class="filtro active" data-tx-filter="all">Todos</button>
+        <button type="button" class="filtro hidden" data-tx-filter="sincat" id="filtro-sincat">Sin categoría</button>
+        <button type="button" class="filtro" data-tx-filter="egreso">Egresos</button>
+        <button type="button" class="filtro" data-tx-filter="ingreso">Ingresos</button>
+        <button type="button" class="filtro" data-tx-filter="auto">Del banco ⚡</button>
       </div>
+      <button type="button" class="filtro-activo hidden" id="filtro-cat"></button>
 
-      <div class="summary-row">
-        <div class="summary-item">
-          <span class="muted" id="movs-total-label">Neto mostrado</span>
-          <strong id="movs-total">L. 0.00</strong>
-        </div>
-      </div>
-
-      <p class="muted small hint-tap">Toca un movimiento para editarlo o eliminarlo.</p>
+      <div class="mov-total" id="mov-total"></div>
 
       <ul class="tx-list" id="list-movimientos">
         <li class="empty">Aún no hay movimientos registrados.</li>
@@ -244,7 +251,7 @@
 
       <div class="card">
         <h3>Registro automático desde el banco <span id="auto-estado" class="notif-badge off">Sin activar</span></h3>
-        <p class="muted small">Las compras con tarjeta que avisan BAC y Davivienda por correo entran solas como egresos, con su comercio. Los débitos de cuenta quedan <strong>por confirmar</strong> (pueden ser traslados entre sus cuentas o pagos de tarjeta) y no suman hasta que digan «Es gasto».</p>
+        <p class="muted small">Las compras con tarjeta que avisan BAC y Davivienda por correo entran solas, con su comercio y su categoría. <strong>Por confirmar</strong> queda solo lo que necesita una respuesta: transferencias (el banco no dice a quién) y compras que pueden ser del trabajo. No suman hasta que respondan.</p>
         <dl class="auto-datos">
           <div><dt>Última revisión</dt><dd id="auto-ultima">—</dd></div>
           <div><dt>Entraron este mes</dt><dd id="auto-mes">—</dd></div>
@@ -252,13 +259,22 @@
           <div><dt>Cierre diario (11 p. m.)</dt><dd id="auto-cierre">—</dd></div>
         </dl>
         <p id="auto-error" class="error small hidden"></p>
-        <button type="button" class="btn btn-outline btn-block" id="btn-ver-pendientes">Ver movimientos por confirmar</button>
-        <p class="muted small">Si cambian la categoría de una compra automática, la app la recuerda para la próxima vez en ese mismo comercio. Cada noche, el cierre diario quita los registros duplicados seguros (doble toque, o un gasto anotado a mano que ya había entrado solo) y le avisa a Héctor por correo los dudosos; lo quitado queda en una papelera recuperable.</p>
+        <button type="button" class="btn btn-outline btn-block" id="btn-ver-pendientes">Ver lo que está por confirmar</button>
+        <p class="muted small">Lo que respondan se recuerda por comercio: la categoría que le pongan y si es de ustedes o del trabajo. Cada noche, el cierre diario quita los registros duplicados seguros (doble toque, o un gasto anotado a mano que ya había entrado solo) y le avisa a Héctor por correo los dudosos.</p>
+      </div>
+
+      <div class="card">
+        <h3>Papelera</h3>
+        <p class="muted small">Aquí queda lo eliminado, los duplicados y lo que marcaron como traslado o del trabajo. No suma y se puede recuperar.</p>
+        <details id="det-papelera">
+          <summary>Ver los últimos 30</summary>
+          <ul class="pap-list" id="lista-papelera"></ul>
+        </details>
       </div>
 
       <div class="card">
         <h3>Fotos de la familia</h3>
-        <p class="muted small">Se ven en Inicio y cambian cada 3 segundos; se pausan mientras escriben. Solo dentro de la app, en ambos teléfonos (privadas). <span id="fondos-hint"></span></p>
+        <p class="muted small">Se ven en Inicio y cambian cada 3 segundos; se pausan mientras escriben. Solo dentro de la app, en ambos teléfonos (privadas). Toquen una foto para centrarla en las caras. <span id="fondos-hint"></span></p>
         <div id="fondos-grid" class="fondos-grid"></div>
         <label class="btn btn-outline btn-block">
           + Agregar fotos
@@ -352,7 +368,7 @@
 
       <div class="card card-acerca">
         <h3>Acerca de</h3>
-        <p class="muted small">Finanzas H&amp;S · PWA · v3.0</p>
+        <p class="muted small">Finanzas H&amp;S · PWA · v3.1</p>
         <p class="muted small">Hecha con amor para Héctor, Sonia y Elízabeth.</p>
       </div>
     </section>
@@ -415,15 +431,6 @@
         <div class="chips" id="q-chips"></div>
       </div>
 
-      <div class="q-section hidden" id="q-otra-block">
-        <label>Categoría completa
-          <select id="q-categoria"></select>
-        </label>
-        <label class="hidden" id="q-nueva-label">Nueva categoría
-          <input type="text" id="q-categoria-nueva" placeholder="Escribe el nombre" />
-        </label>
-      </div>
-
       <div class="q-section">
         <label>Banco
           <select id="q-cuenta" required></select>
@@ -453,12 +460,13 @@
       </details>
 
       <button type="submit" class="btn btn-primary btn-block btn-lg" id="q-guardar">Guardar</button>
+      <button type="button" class="btn btn-outline btn-block btn-aparte hidden" id="q-trabajo">Es del trabajo, no nuestro</button>
       <button type="button" class="btn btn-danger-outline btn-block hidden" id="q-eliminar">Eliminar movimiento</button>
     </form>
   </div>
 </div>
 
-<!-- ========== Hoja: movimientos de cuenta por confirmar ========== -->
+<!-- ========== Hoja: avisos del banco por confirmar ========== -->
 <div id="modal-pendientes" class="modal hidden">
   <div class="modal-backdrop" data-close-modal></div>
   <div class="modal-content sheet">
@@ -469,8 +477,50 @@
       </button>
     </header>
     <div class="modal-body">
-      <p class="muted small">Salidas de sus cuentas que avisó el banco. Si fue un gasto, regístrenlo con su categoría; si fue un traslado entre sus cuentas o el pago de una tarjeta, tóquenle «No es gasto».</p>
+      <p class="muted small">Todavía no suman. Digan qué fue cada uno.</p>
       <ul class="pend-list" id="lista-pendientes"></ul>
+    </div>
+  </div>
+</div>
+
+<!-- ========== Hoja: elegir categoría ========== -->
+<div id="modal-categorias" class="modal modal-top hidden">
+  <div class="modal-backdrop" data-close-modal></div>
+  <div class="modal-content sheet cat-hoja">
+    <header class="modal-header">
+      <div>
+        <h3 id="cat-titulo">Elegir categoría</h3>
+        <p class="muted small hidden" id="cat-subtitulo"></p>
+      </div>
+      <button class="btn-icon" data-close-modal aria-label="Cerrar">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+    <div class="cat-busca">
+      <input type="search" id="cat-buscar" placeholder="Buscar o crear una categoría" aria-label="Buscar o crear una categoría" enterkeyhint="done" autocomplete="off" />
+    </div>
+    <div class="modal-body cat-lista" id="cat-lista"></div>
+    <button type="button" class="btn btn-outline cat-sin hidden" id="cat-dejar-sin">Guardar sin categoría</button>
+  </div>
+</div>
+
+<!-- ========== Hoja: centrar una foto ========== -->
+<div id="modal-foto" class="modal hidden">
+  <div class="modal-backdrop" data-close-modal></div>
+  <div class="modal-content sheet">
+    <header class="modal-header">
+      <h3>Centrar la foto</h3>
+      <button class="btn-icon" data-close-modal aria-label="Cerrar">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+    <div class="modal-body">
+      <p class="muted small">Toquen el punto que siempre debe verse, por ejemplo entre las caras.</p>
+      <div class="foto-centrar" id="foto-centrar"><img id="foto-img" alt="Foto completa" /><i id="foto-punto" aria-hidden="true"></i></div>
+      <div class="row-buttons">
+        <button type="button" class="btn btn-danger-outline" id="foto-quitar">Quitar foto</button>
+        <button type="button" class="btn btn-primary" id="foto-guardar">Guardar</button>
+      </div>
     </div>
   </div>
 </div>
@@ -505,15 +555,17 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js" crossorigin="anonymous"></script>
 
 <!-- App scripts -->
-<script src="assets/js/firebase.js?v=5"></script>
-<script src="assets/js/exchange.js?v=5"></script>
-<script src="assets/js/store.js?v=5"></script>
-<script src="assets/js/charts.js?v=5"></script>
-<script src="assets/js/ui.js?v=5"></script>
-<script src="assets/js/fondos.js?v=5"></script>
-<script src="assets/js/notify.js?v=5"></script>
-<script src="assets/js/presupuesto.js?v=5"></script>
-<script src="assets/js/auto.js?v=5"></script>
-<script src="assets/js/app.js?v=5"></script>
+<script src="assets/js/firebase.js?v=6"></script>
+<script src="assets/js/exchange.js?v=6"></script>
+<script src="assets/js/store.js?v=6"></script>
+<script src="assets/js/charts.js?v=6"></script>
+<script src="assets/js/ui.js?v=6"></script>
+<script src="assets/js/fondos.js?v=6"></script>
+<script src="assets/js/notify.js?v=6"></script>
+<script src="assets/js/presupuesto.js?v=6"></script>
+<script src="assets/js/categorias.js?v=6"></script>
+<script src="assets/js/auto.js?v=6"></script>
+<script src="assets/js/movimientos.js?v=6"></script>
+<script src="assets/js/app.js?v=6"></script>
 </body>
 </html>

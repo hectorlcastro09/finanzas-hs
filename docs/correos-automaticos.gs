@@ -12,10 +12,17 @@
        Categoría: 1) regla aprendida para ese comercio (las que ustedes
        corrigen en la app), 2) si no hay, la sugiere Claude (créditos de
        API, ~US$ 0.005 por comercio nuevo; se recuerda), 3) si no hay
-       llave o no está seguro: «Sin categoría» → «Por clasificar».
-     · Débitos de cuenta → colección «pendientes» (NO suman hasta que en
-       la app se toque «Es gasto»): pueden ser traslados entre sus
-       cuentas o pagos de tarjeta, y contarlos dos veces sería un error.
+       llave o no está seguro: «Sin categoría» (ya suma; en la app se ve
+       en Movimientos → «Sin categoría»).
+     · A «pendientes» («Por confirmar» en la app; NO suman hasta que
+       respondan) va SOLO lo que necesita una respuesta, con su «motivo»:
+         - "transferencia": débitos de cuenta. El banco no dice a quién, y
+           pueden ser traslados entre sus cuentas o pagos de tarjeta;
+         - "trabajo": compra con tarjeta con una señal concreta de que pudo
+           ser del trabajo (lo dice Claude, o ustedes la vez pasada). Si
+           responden «es nuestro», ese comercio ya no vuelve a preguntar;
+         - "repetido": se parece a algo que ya anotaron a mano.
+       De dónde salen los débitos de cuenta:
          - BAC:        alerta@baccredomatic.com «Notificación Movimiento
                        Monetario» (Monto enviado)
          - Davivienda: notificaciones.banco@davivienda.com.hn «Débito a
@@ -30,9 +37,13 @@
      · si se PARECE a algo anotado (monto con ±L 1 de diferencia u otro
        banco), no se suma solo: queda «por confirmar» con la pista
        «parece que ya lo anotaron» (mejor preguntar que contar doble);
+     · si en la app responden que son dos gastos distintos («No, es otro
+       gasto» o «Registrar igual»), el cierre de la noche lo respeta
+       (campo «noEsElMismo» con el id del otro);
      · si el MISMO cargo llega en dos correos (el banco repite el aviso, o
        llega directo y también reenviado), se registra una sola vez: mismo
-       banco, tarjeta, comercio, monto y hora exacta del aviso.
+       banco, tarjeta, comercio, monto y hora exacta del aviso. Vale también
+       si a ese cargo ya le dijeron que no en la app (está en la papelera).
    Avisos del correo de Sonia (u otro buzón de la familia):
      · en el Gmail de ella, un filtro reenvía SOLO los avisos de BAC al
        Gmail de Héctor (el reenvío automático de Gmail conserva el
@@ -53,7 +64,7 @@
      1) probarLecturaCorreos()    → lee los últimos avisos de cada banco y
                                     muestra en el registro lo que entendió.
                                     NO escribe nada.
-     2) probarClasificador()      → pregunta a Claude por 3 comercios de
+     2) probarClasificador()      → pregunta a Claude por 6 comercios de
                                     ejemplo (necesita la llave). NO escribe.
      3) activarRegistroAutomatico() → instala el trigger cada 5 min y
                                     toma como inicio AHORA (no importa
@@ -73,7 +84,9 @@
                                     solo) y avisa los dudosos. Lo borrado va a
                                     la colección «papelera» (recuperable).
                                     También avisa si Gmail mandó a Spam algún
-                                    aviso del banco (desde ahí no se registra).
+                                    aviso del banco (desde ahí no se registra);
+                                    solo de los que Gmail comprobó que son del
+                                    banco: a una imitación no se le hace caso.
      8) probarAvisosReenviados()  → dice si están llegando los avisos
                                     reenviados desde el correo de Sonia, si
                                     alguno cayó en Spam y qué se entendió de
@@ -98,6 +111,8 @@ const COR_VENTANA_DIAS = 10;                       // solo se miran avisos de lo
 const COR_DUP_MS = 2 * 86400000;                   // ± 2 días = "el mismo gasto"
 const COR_TOLERANCIA_L = 1.0;                      // redondeos al anotar a mano (464.11 → 464)
 const COR_FRESCO_MS = 6 * 3600000;                 // solo se avisa por correo lo de las últimas 6 h
+const COR_SIN_COMERCIO = "Compra con tarjeta";      // lo que se anota si el aviso no dice dónde fue:
+const COR_CLAVE_SIN_COMERCIO = "COMPRA_CON_TARJETA"; // no es un lugar, y no se aprende nada de él
 const COR_CIERRE_DIAS = 10;                        // el cierre diario revisa los últimos 10 días
 const COR_DOBLE_TOQUE_MS = 120000;                 // mismos datos con ≤ 2 min de diferencia = doble registro
 const COR_MAX_IDS = 400;                           // ids procesados que se recuerdan
@@ -338,7 +353,7 @@ function corBacTarjeta_(msg) {
     monto: monto.valor, moneda: monto.moneda, fecha: fecha,
     // el banco da la hora con segundos: sirve para reconocer el mismo aviso si llega repetido
     fechaExacta: !!horario && /\d{2}:\d{2}:\d{2}/.test(L[iHor + 1]),
-    comercio: comercio || "Compra con tarjeta",
+    comercio: comercio || COR_SIN_COMERCIO,
     tarjeta: tarjeta[1] ? tarjeta[1].toUpperCase() + " " + tarjeta[2] : "",
     detalle: tipoCompra
   };
@@ -358,7 +373,7 @@ function corDaviTarjeta_(msg) {
     monto: Number(m[3].replace(/,/g, "")),
     moneda: /^d/i.test(m[4]) ? "USD" : "HNL",
     fecha: msg.fecha,
-    comercio: comercio || "Compra con tarjeta",
+    comercio: comercio || COR_SIN_COMERCIO,
     tarjeta: "Davivienda " + m[1],
     detalle: ""
   };
@@ -401,7 +416,13 @@ function corContexto_() {
     .filter(function (n) { return n; });
   const reglas = {};
   corListarColeccion_("/reglas").forEach(function (d) {
-    if (d.__id && d.categoria) reglas[d.__id] = { categoria: d.categoria, origen: d.origen || "", comercio: d.comercio || "" };
+    if (d.__id && d.__id !== COR_CLAVE_SIN_COMERCIO && (d.categoria || d.ambito)) {
+      reglas[d.__id] = {
+        categoria: d.categoria || "", origen: d.origen || "", comercio: d.comercio || "",
+        // "personal" | "trabajo" (lo dijeron ustedes) | "duda" (lo dijo Claude)
+        ambito: d.ambito || "", ambitoVia: d.ambitoVia || "", ambitoMotivo: d.ambitoMotivo || ""
+      };
+    }
   });
   const tasa = Number(app.tasaCambioActual) > 0 ? Number(app.tasaCambioActual) : 24.6;
   return {
@@ -426,6 +447,8 @@ function corRegistrar_(f, mov, msg, ctx, errores) {
   // ¿ya lo anotaron a mano? (o este mismo correo ya quedó registrado)
   const previo = corBuscarManual_(f.banco, mov, msg.id);
   if (previo && previo.yaRegistrado) return previo.repetido ? "repetidos" : "ignorados";   // no se registra ni se enlaza otra vez
+  // ¿ya dijeron que no a este mismo cargo (del trabajo, traslado, eliminado)?
+  if (corDescartado_(f.banco, mov)) return "repetidos";
   if (previo && previo.exacto) {
     // mismo monto exacto y mismo banco → es el mismo: se enlaza (no se duplica)
     const enlace = {
@@ -442,17 +465,24 @@ function corRegistrar_(f, mov, msg, ctx, errores) {
     return "enlazados";
   }
 
+  // ¿Hay que preguntarles? Solo por uno de estos motivos
+  let motivo = previo ? "repetido" : (f.tipo === "cuenta" ? "transferencia" : "");
   // ¿este mismo aviso ya está «por confirmar»? (llegó repetido)
-  if ((f.tipo === "cuenta" || previo) && corPendienteRepetido_(f.banco, mov, msg.id)) return "repetidos";
+  if (motivo && corPendienteRepetido_(f.banco, mov, msg.id)) return "repetidos";
 
   const cat = f.tipo === "tarjeta" ? corCategoria_(mov.comercio, mov, ctx) : null;
-  if (f.tipo === "cuenta" || previo) {
-    // débito de cuenta, o compra que se PARECE a algo ya anotado: por confirmar
+  if (!motivo && cat.ambito === "duda") {
+    motivo = "trabajo";
+    if (corPendienteRepetido_(f.banco, mov, msg.id)) return "repetidos";
+  }
+  if (motivo) {
     const pend = {
+      motivo: motivo,
       monto: montoHNL, montoOriginal: mov.monto, moneda: mov.moneda, tasaCambio: tasa,
       cuenta: f.banco, fecha: mov.fecha, fuente: f.nombre, detalle: mov.detalle || "",
       gmailId: msg.id, creadoEn: new Date()
     };
+    if (motivo === "trabajo" && cat.pista) pend.pista = cat.pista;
     if (mov.comercio) pend.comercio = mov.comercio;
     if (mov.tarjeta) pend.tarjeta = mov.tarjeta;
     if (mov.fechaExacta) pend.fechaAviso = mov.fecha;
@@ -562,6 +592,25 @@ function corMismoAviso_(d, banco, mov, esPendiente) {
   return true;
 }
 
+// ¿Este mismo cargo ya está en la papelera, porque llegó antes en otro correo y
+// en la app respondieron que no se cuenta? Sin hora exacta no se puede saber.
+function corDescartado_(banco, mov) {
+  if (!mov.fechaExacta) return false;
+  const limite = function (op, ms) {
+    return { fieldFilter: { field: { fieldPath: "fechaAviso" }, op: op,
+      value: { timestampValue: new Date(mov.fecha.getTime() + ms).toISOString() } } };
+  };
+  const filas = corFetch_(":runQuery", "post", { structuredQuery: {
+    from: [{ collectionId: "papelera" }],
+    where: { compositeFilter: { op: "AND", filters: [
+      limite("GREATER_THAN_OR_EQUAL", -1000), limite("LESS_THAN_OR_EQUAL", 1000)] } },
+    limit: 50
+  } }) || [];
+  return filas.some(function (fila) {
+    return fila.document && corMismoAviso_(corDocAObjeto_(fila.document), banco, mov, true);
+  });
+}
+
 // ¿Ya hay un «por confirmar» de este mismo cargo, salido de otro correo?
 function corPendienteRepetido_(banco, mov, gmailId) {
   if (!mov.fechaExacta) return false;
@@ -572,11 +621,13 @@ function corPendienteRepetido_(banco, mov, gmailId) {
 
 /* ------------------------------------------------------------------ */
 /* Categoría: regla aprendida → Claude → «Sin categoría»               */
+/* Ámbito: ¿gasto de la familia, o hay señales de que es del trabajo?  */
 /* ------------------------------------------------------------------ */
 
-// Misma normalización que Store.claveComercio() en la app
+// Misma normalización que Store.claveComercio() en la app. "" = no hay un
+// comercio del que se pueda aprender algo.
 function corClave_(comercio) {
-  return String(comercio || "")
+  const clave = String(comercio || "")
     .normalize("NFD").replace(/[̀-ͯ]/g, "")
     .toUpperCase()
     .replace(/[^A-Z ]+/g, " ")
@@ -584,28 +635,59 @@ function corClave_(comercio) {
     .trim()
     .replace(/ /g, "_")
     .slice(0, 120);
+  return clave === COR_CLAVE_SIN_COMERCIO ? "" : clave;
 }
 
+// → { categoria, via, ambito: "personal" | "duda", pista }
+// Un comercio que ya tiene categoría y nadie marcó como del trabajo entra solo,
+// como siempre: a Claude se le pregunta solo por comercios nuevos.
 function corCategoria_(comercio, mov, ctx) {
   const clave = corClave_(comercio);
-  const regla = clave && ctx.reglas[clave];
-  if (regla && ctx.categorias.indexOf(regla.categoria) >= 0) return { categoria: regla.categoria, via: "regla" };
+  const regla = (clave && ctx.reglas[clave]) || {};
+  const conAmbito = function (categoria, via, r) {
+    const a = corAmbito_(r);
+    return { categoria: categoria, via: via, ambito: a.ambito, pista: a.pista };
+  };
+  if (regla.categoria && ctx.categorias.indexOf(regla.categoria) >= 0) return conAmbito(regla.categoria, "regla", regla);
 
   const llave = PropertiesService.getScriptProperties().getProperty("ANTHROPIC_API_KEY");
-  if (!llave || !clave) return { categoria: "Sin categoría", via: "ninguna" };
+  if (!llave || !clave) return conAmbito("Sin categoría", "ninguna", regla);
   try {
-    const cat = corPreguntarClaude_(llave, comercio, mov, ctx);
-    if (cat && cat !== "Sin categoría" && ctx.categorias.indexOf(cat) >= 0) {
-      ctx.reglas[clave] = { categoria: cat, origen: "ia", comercio: comercio };
-      try {
-        corPatch_("/reglas/" + clave, { comercio: comercio, categoria: cat, origen: "ia", actualizado: new Date() });
-      } catch (_) { /* recordar es opcional */ }
-      return { categoria: cat, via: "ia" };
+    const r = corPreguntarClaude_(llave, comercio, mov, ctx);
+    if (r) {
+      const valida = r.categoria !== "Sin categoría" && ctx.categorias.indexOf(r.categoria) >= 0;
+      const nuevo = {};
+      if (valida) { nuevo.categoria = r.categoria; nuevo.origen = "ia"; }
+      // lo que ustedes ya respondieron sobre ese comercio no se toca
+      if (r.ambito === "duda" && !regla.ambito) {
+        nuevo.ambito = "duda";
+        nuevo.ambitoVia = "ia";
+        nuevo.ambitoMotivo = r.motivo;
+      }
+      if (Object.keys(nuevo).length) {
+        nuevo.comercio = comercio;
+        ctx.reglas[clave] = Object.assign({}, regla, nuevo);
+        try {
+          corPatch_("/reglas/" + clave, Object.assign({ actualizado: new Date() }, nuevo));
+        } catch (_) { /* recordar es opcional */ }
+      }
+      return conAmbito(valida ? r.categoria : "Sin categoría", valida ? "ia" : "ninguna", ctx.reglas[clave] || regla);
     }
   } catch (err) {
     console.warn("clasificador: " + err);
   }
-  return { categoria: "Sin categoría", via: "ninguna" };
+  return conAmbito("Sin categoría", "ninguna", regla);
+}
+
+// Lo que se sabe de ese comercio:
+//   "personal" (o nada) → entra solo
+//   "duda"              → se pregunta, con la señal que vio Claude
+//   "trabajo"           → se vuelve a preguntar. Nunca se descarta solo: en el
+//                         mismo lugar también pueden comprar algo para la casa
+function corAmbito_(regla) {
+  if (regla.ambito === "trabajo") return { ambito: "duda", pista: "La última vez dijeron que era del trabajo." };
+  if (regla.ambito === "duda") return { ambito: "duda", pista: regla.ambitoMotivo || "" };
+  return { ambito: "personal", pista: "" };
 }
 
 // Regla aprendida de lo que ustedes anotaron a mano (no pisa una corrección
@@ -615,34 +697,52 @@ function corAprender_(comercio, categoria, ctx) {
   if (!clave || ctx.categorias.indexOf(categoria) < 0) return;
   const actual = ctx.reglas[clave];
   if (actual && actual.origen === "usuario") return;
-  ctx.reglas[clave] = { categoria: categoria, origen: "usuario", comercio: comercio };
+  ctx.reglas[clave] = Object.assign({}, actual, { categoria: categoria, origen: "usuario", comercio: comercio });
   try {
     corPatch_("/reglas/" + clave, { comercio: comercio, categoria: categoria, origen: "usuario", actualizado: new Date() });
   } catch (_) { /* recordar es opcional */ }
 }
 
+// → { categoria, ambito: "personal" | "duda", motivo } o null (no respondió bien)
 function corPreguntarClaude_(llave, comercio, mov, ctx) {
-  const ejemplos = Object.keys(ctx.reglas)
-    .filter(function (k) { return ctx.reglas[k].origen === "usuario"; })
+  const reglas = Object.keys(ctx.reglas).map(function (k) {
+    return Object.assign({ nombre: ctx.reglas[k].comercio || k }, ctx.reglas[k]);
+  });
+  const ejemplos = reglas.filter(function (r) { return r.origen === "usuario" && r.categoria; })
     .slice(0, 40)
-    .map(function (k) { return "- " + (ctx.reglas[k].comercio || k) + " → " + ctx.reglas[k].categoria; });
+    .map(function (r) { return "- " + r.nombre + " → " + r.categoria; });
+  const respondidos = reglas.filter(function (r) { return r.ambitoVia === "usuario" && r.ambito; })
+    .slice(0, 40)
+    .map(function (r) { return "- " + r.nombre + " → " + (r.ambito === "trabajo" ? "era del trabajo" : "era de la familia"); });
   const sistema =
     "Clasificas compras con tarjeta de una familia de San Pedro Sula, Honduras, en UNA de sus categorías de gastos. " +
     "Pistas: restaurantes, cafeterías, heladerías y comida rápida → Restaurante; supermercados, despensas y pulperías → Supermercado; " +
     "gasolineras → Combustible; farmacias → Farmacéutico; compras por internet, suscripciones digitales y apps → Online; " +
     "envíos y paquetería → Logística; tiendas de ropa, calzado, hogar y departamentales → Tiendas & departamentos. " +
-    "Si el comercio no permite saberlo con razonable seguridad, responde \"Sin categoría\"." +
-    (ejemplos.length ? "\n\nAsí ha clasificado la familia otros comercios:\n" + ejemplos.join("\n") : "");
+    "Si el comercio no permite saberlo con razonable seguridad, responde \"Sin categoría\".\n\n" +
+    "Con la misma tarjeta a veces pagan algo del trabajo, que no es gasto de la familia. En «ambito» responde \"personal\" o \"duda\". " +
+    "Casi todo es personal: comida, supermercado, gasolina, farmacia, médicos, ropa, hogar, colegio, viajes, suscripciones, envíos " +
+    "y cualquier comercio que no diga nada especial. Responde \"duda\" solo si hay una señal concreta: el comercio vende sobre todo a " +
+    "empresas o a profesionales (insumos o equipo para clínicas, repuestos industriales, maquinaria, trámites de aduana o de empresa, " +
+    "software para negocios), o se parece a uno que la familia ya dijo que era del trabajo. Un nombre desconocido o un monto alto no " +
+    "son señal: a la familia le molesta que le pregunten de más. En «motivo» escribe esa señal en español, en menos de 60 caracteres y " +
+    "sin repetir el nombre del comercio (por ejemplo: \"Vende repuestos industriales\"); si es personal, déjalo vacío." +
+    (ejemplos.length ? "\n\nAsí ha clasificado la familia otros comercios:\n" + ejemplos.join("\n") : "") +
+    (respondidos.length ? "\n\nLo que la familia ha respondido cuando se le preguntó si era del trabajo:\n" + respondidos.join("\n") : "");
   const cuerpo = {
     model: COR_MODELO,
-    max_tokens: 2048,
+    max_tokens: 4096,
     fallbacks: "default",
     output_config: {
       effort: "low",
       format: { type: "json_schema", schema: {
         type: "object",
-        properties: { categoria: { type: "string", enum: ctx.categorias.concat(["Sin categoría"]) } },
-        required: ["categoria"],
+        properties: {
+          categoria: { type: "string", enum: ctx.categorias.concat(["Sin categoría"]) },
+          ambito: { type: "string", enum: ["personal", "duda"] },
+          motivo: { type: "string" }
+        },
+        required: ["categoria", "ambito", "motivo"],
         additionalProperties: false
       } }
     },
@@ -666,10 +766,17 @@ function corPreguntarClaude_(llave, comercio, mov, ctx) {
     throw new Error("API de Claude " + res.getResponseCode() + ": " + res.getContentText().slice(0, 300));
   }
   const r = JSON.parse(res.getContentText());
-  if (r.stop_reason === "refusal") return null;     // declinó: queda «Sin categoría»
-  const texto = (r.content || []).filter(function (b) { return b.type === "text"; })
-    .map(function (b) { return b.text; }).join("");
-  return JSON.parse(texto).categoria;
+  // Solo una respuesta que terminó bien cumple el esquema. Si declinó o se
+  // cortó, queda «Sin categoría» y entra como gasto de la familia.
+  if (r.stop_reason !== "end_turn") return null;
+  const textos = (r.content || []).filter(function (b) { return b.type === "text"; });
+  if (!textos.length) return null;
+  const d = JSON.parse(textos[textos.length - 1].text);
+  return {
+    categoria: String(d.categoria || "Sin categoría"),
+    ambito: d.ambito === "duda" ? "duda" : "personal",
+    motivo: String(d.motivo || "").trim().slice(0, 90)
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -692,7 +799,7 @@ function corAvisoMovimiento_(tx, ctx) {
     "",
     "Monto:  " + corFmtL_(tx.monto) + usd,
     "Banco:  " + tx.cuenta,
-    "Categoría:  " + tx.categoria + (tx.categoria === "Sin categoría" ? " (por clasificar en la app)" : ""),
+    "Categoría:  " + tx.categoria + (tx.categoria === "Sin categoría" ? " (se la pueden poner en Movimientos → Sin categoría)" : ""),
     "Comercio:  " + tx.comercio
   ];
   if (tx.tarjeta) lineas.push("Tarjeta:  " + tx.tarjeta);
@@ -945,15 +1052,18 @@ function corPatch_(ruta, obj) {
 //     del banco y se quita el automático.
 //  3) PARECIDOS (±L 1 u otro banco): NO se borran; van en el correo del
 //     cierre para que decidan en la app.
+//  Los que ya respondieron que son dos gastos distintos, y lo que recuperaron
+//  de la papelera, no se tocan ni se vuelven a preguntar.
 //  4) AVISOS EN SPAM: si Gmail mandó a Spam algún aviso del banco (pasa sobre
 //     todo con los reenviados desde otro buzón), desde ahí no se registra:
-//     se avisa para que lo marquen «No es spam».
+//     se avisa para que lo marquen «No es spam». Solo si Gmail comprobó que
+//     es del banco: nunca se les pide sacar de Spam una imitación.
 // Lo borrado se copia antes a «papelera» con el motivo (recuperable). Si no
 // hubo nada, no llega ningún correo.
 function cierreDiario() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) return;
-  const res = { borrados: [], revisar: [], errores: [], spam: 0 };
+  const res = { borrados: [], revisar: [], errores: [], spam: [], sinComprobar: 0 };
   // Un fallo (p. ej. Firestore 429/5xx) en un movimiento no detiene el resto,
   // y lo que ya se quitó igual sale en el correo del cierre.
   const fallo = function (que, err) {
@@ -973,8 +1083,14 @@ function cierreDiario() {
       .map(function (f) { return corDocAObjeto_(f.document); });
     const borrados = {};
     const creado = function (t) { return t.creadoEn instanceof Date ? t.creadoEn.getTime() : 0; };
-    const aMano = function (t) { return t.origen !== "correo" && !t.gmailId && !borrados[t.__id]; };
+    // «recuperado»: ya lo sacaron de la papelera en la app; no es un duplicado
+    const aMano = function (t) { return t.origen !== "correo" && !t.gmailId && !t.recuperado && !borrados[t.__id]; };
     const original = function (t) { return Number(t.montoOriginal != null ? t.montoOriginal : t.monto); };
+    // ¿ya respondieron en la app que son dos gastos distintos?
+    const dijeronQueNo = function (x, y) {
+      return [].concat(x.noEsElMismo || []).indexOf(y.__id) >= 0 ||
+        [].concat(y.noEsElMismo || []).indexOf(x.__id) >= 0;
+    };
 
     // 1) doble toque (solo lo anotado a mano: cada cargo del banco es único)
     const grupos = {};
@@ -999,11 +1115,12 @@ function cierreDiario() {
     });
 
     // 2) y 3) cargos que entraron solos contra lo anotado a mano
-    txs.filter(function (a) { return a.origen === "correo" && a.tipo === "egreso" && !borrados[a.__id]; })
+    txs.filter(function (a) { return a.origen === "correo" && a.tipo === "egreso" && !a.recuperado && !borrados[a.__id]; })
       .forEach(function (a) {
         try {
           const cerca = function (m) {
-            return aMano(m) && m.tipo === "egreso" && (m.moneda || "HNL") === (a.moneda || "HNL") &&
+            return aMano(m) && m.tipo === "egreso" && !dijeronQueNo(a, m) &&
+              (m.moneda || "HNL") === (a.moneda || "HNL") &&
               Math.abs(m.fecha.getTime() - a.fecha.getTime()) <= COR_DUP_MS;
           };
           const exactos = txs.filter(function (m) {
@@ -1047,33 +1164,62 @@ function cierreDiario() {
   } catch (err) {
     fallo("Cierre", err);                             // p. ej. no se pudo leer la lista
   } finally {
-    try { res.spam = corAvisosEnSpam_(); }
-    catch (err) { fallo("Revisión de Spam", err); }
+    try {
+      const enSpam = corAvisosEnSpam_();
+      res.spam = enSpam.delBanco;
+      res.sinComprobar = enSpam.sinComprobar;
+    } catch (err) { fallo("Revisión de Spam", err); }
     try {
       corPatch_("/config/auto", {
         cierreUltimo: new Date(),
-        cierreResumen: res.borrados.length + " duplicado(s) eliminado(s)" +
+        cierreResumen: (res.borrados.length === 0 ? "sin duplicados" : res.borrados.length === 1 ? "1 duplicado quitado"
+          : res.borrados.length + " duplicados quitados") +
           (res.revisar.length ? ", " + res.revisar.length + " para revisar" : "") +
-          (res.spam ? ", " + res.spam + " aviso(s) del banco en Spam" : "") +
+          (res.spam.length ? ", " + res.spam.length + " aviso(s) del banco en Spam" : "") +
+          (res.sinComprobar ? ", " + res.sinComprobar + " en Spam sin comprobar (no abrir)" : "") +
           (res.errores.length ? ", " + res.errores.length + " con error" : "")
       });
     } catch (err) { fallo("Estado del cierre", err); }
     try {
-      if (res.borrados.length || res.revisar.length || res.errores.length || res.spam) corCorreoCierre_(res);
+      if (res.borrados.length || res.revisar.length || res.errores.length || res.spam.length) corCorreoCierre_(res);
     } catch (err) { console.error("Correo del cierre: " + err); }
     lock.releaseLock();
   }
 }
 
-// Avisos del banco de los últimos 2 días que Gmail dejó en Spam (ahí no se leen).
+// Avisos de los últimos 2 días que Gmail dejó en Spam (ahí no se leen):
+//   delBanco:     ["BAC tarjeta, 21/12 14:05", …] → comprobados por Gmail
+//   sinComprobar: cuántos dicen ser del banco y no pasaron esa comprobación
 function corAvisosEnSpam_() {
-  let n = 0;
+  const r = { delBanco: [], sinComprobar: 0 };
   COR_FUENTES.forEach(function (f) {
     const res = Gmail.Users.Messages.list("me", {
       q: f.q + " in:spam newer_than:2d", includeSpamTrash: true, maxResults: 20 });
-    n += (res.messages || []).length;
+    (res.messages || []).forEach(function (ref) {
+      const m = Gmail.Users.Messages.get("me", ref.id, { format: "metadata", metadataHeaders: ["Authentication-Results"] });
+      if (corEsDelBanco_(m, f)) {
+        r.delBanco.push(f.nombre + ", " + Utilities.formatDate(new Date(Number(m.internalDate)), COR_TZ, "dd/MM HH:mm"));
+      } else r.sinComprobar++;
+    });
   });
-  return n;
+  return r;
+}
+
+// ¿Gmail comprobó que el correo salió del dominio del banco (DMARC)? Vale solo
+// el primer «Authentication-Results»: lo pone el Gmail que recibe, encima de
+// cualquiera que el correo ya trajera escrito. Los dos bancos publican DMARC,
+// y el reenvío automático de Gmail lo conserva.
+function corEsDelBanco_(m, f) {
+  const h = ((m.payload && m.payload.headers) || []).filter(function (x) {
+    return x.name.toLowerCase() === "authentication-results";
+  })[0];
+  let v = h ? String(h.value).toLowerCase().replace(/\s+/g, " ").trim() : "";
+  // sin los comentarios entre paréntesis (ahí también aparece «dmarc=»)
+  for (let antes = ""; antes !== v;) { antes = v; v = v.replace(/\([^()]*\)/g, ""); }
+  if (v.indexOf("mx.google.com;") !== 0) return false;
+  const dmarc = v.match(/dmarc=[^;]*/g) || [];        // más de uno = alguien lo coló en otro dato
+  const p = dmarc.length === 1 && dmarc[0].match(/^dmarc=pass +header\.from=(\S+)$/);
+  return !!p && p[1] === f.remitente.split("@")[1];
 }
 
 // Copia el movimiento a «papelera» (con el motivo) y lo borra.
@@ -1110,9 +1256,15 @@ function corCorreoCierre_(res) {
     });
     L.push("");
   }
-  if (res.spam) {
-    L.push("Gmail mandó " + res.spam + " aviso(s) del banco a Spam, y desde ahí no se registran.");
-    L.push("Ábrelos en tu Gmail (carpeta Spam) y toca «No es spam»: entran solos en unos minutos.");
+  if (res.spam.length) {
+    L.push("Gmail mandó " + res.spam.length + " aviso(s) del banco a Spam, y desde ahí no se registran:");
+    res.spam.forEach(function (s) { L.push("  · " + s); });
+    L.push("Búscalos en tu Gmail (carpeta Spam) y toca «No es spam»: entran solos en unos minutos.");
+    if (res.sinComprobar) {
+      L.push(res.sinComprobar === 1
+        ? "OJO: también hay 1 correo que dice ser del banco y Gmail no pudo comprobarlo. Ese déjalo en Spam, sin abrirlo."
+        : "OJO: también hay " + res.sinComprobar + " correos que dicen ser del banco y Gmail no pudo comprobarlo. Esos déjalos en Spam, sin abrirlos.");
+    }
     L.push("");
   }
   if (res.errores.length) {
@@ -1123,9 +1275,9 @@ function corCorreoCierre_(res) {
   L.push("— Finanzas H&S");
   MailApp.sendEmail({
     to: COR_CORREO_ERRORES, name: COR_REMITENTE,
-    subject: (res.errores.length || res.spam ? "⚠️ " : "🧹 ") + "Cierre del día: " + res.borrados.length + " duplicado(s) quitado(s)" +
+    subject: (res.errores.length || res.spam.length ? "⚠️ " : "🧹 ") + "Cierre del día: " + res.borrados.length + " duplicado(s) quitado(s)" +
       (res.revisar.length ? ", " + res.revisar.length + " para revisar" : "") +
-      (res.spam ? ", " + res.spam + " aviso(s) en Spam" : "") +
+      (res.spam.length ? ", " + res.spam.length + " aviso(s) en Spam" : "") +
       (res.errores.length ? ", " + res.errores.length + " con error" : "") + " — Finanzas H&S",
     body: L.join("\n")
   });
@@ -1151,13 +1303,15 @@ function probarLecturaCorreos() {
   });
 }
 
-// 2) Prueba el clasificador con 3 comercios. NO escribe nada.
+// 2) Prueba el clasificador con 6 comercios: los 4 primeros deben salir
+//    «personal» y los 2 últimos, «duda». NO escribe nada.
 function probarClasificador() {
   const llave = PropertiesService.getScriptProperties().getProperty("ANTHROPIC_API_KEY");
   if (!llave) { console.log("Falta ANTHROPIC_API_KEY en Propiedades del script."); return; }
   const ctx = corContexto_();
-  ["DENNYS 3", "ESPRESSO A PLAZA MODER", "DHL DE HONDURAS WORLDP"].forEach(function (c) {
-    console.log(c + " → " + corPreguntarClaude_(llave, c, { monto: 100, moneda: "HNL", detalle: "" }, ctx));
+  ["DENNYS 3", "ESPRESSO A PLAZA MODER", "DHL DE HONDURAS WORLDP", "INVERSIONES M Y R S DE RL",
+    "DEPOSITO DENTAL CENTRAL", "RODAMIENTOS Y REPUESTOS IND"].forEach(function (c) {
+    console.log(c + " → " + JSON.stringify(corPreguntarClaude_(llave, c, { monto: 1500, moneda: "HNL", detalle: "" }, ctx)));
   });
 }
 
@@ -1213,7 +1367,7 @@ function clasificarSinCategoria() {
 //    Busca los de los últimos 15 días, también en Spam y Papelera, y muestra de
 //    cada uno dónde quedó y qué se entendió. NO escribe nada.
 function probarAvisosReenviados() {
-  let total = 0, enSpam = 0;
+  let total = 0, enSpam = 0, sinComprobar = 0;
   COR_FUENTES.forEach(function (f) {
     const refs = [];
     let token = null;
@@ -1225,15 +1379,17 @@ function probarAvisosReenviados() {
     } while (token && refs.length < 300);
     refs.reverse().forEach(function (ref) {
       // primero solo los encabezados (barato); el cuerpo, solo de los reenviados
-      const meta = Gmail.Users.Messages.get("me", ref.id, { format: "metadata", metadataHeaders: ["To", "X-Forwarded-For"] });
+      const meta = Gmail.Users.Messages.get("me", ref.id, { format: "metadata", metadataHeaders: ["To", "X-Forwarded-For", "Authentication-Results"] });
       const h = {};
       ((meta.payload && meta.payload.headers) || []).forEach(function (x) { h[x.name.toLowerCase()] = x.value; });
       if (!corBuzon_(h)) return;
       const msg = corLeerMensaje_(ref.id);
-      const donde = msg.etiquetas.indexOf("SPAM") >= 0 ? "EN SPAM"
-        : msg.etiquetas.indexOf("TRASH") >= 0 ? "en la Papelera" : "recibido";
+      const spam = msg.etiquetas.indexOf("SPAM") >= 0;
+      const delBanco = corEsDelBanco_(meta, f);
+      const donde = (spam ? "EN SPAM" : msg.etiquetas.indexOf("TRASH") >= 0 ? "en la Papelera" : "recibido") +
+        (delBanco ? "" : " (Gmail no comprobó que sea del banco)");
       total++;
-      if (donde === "EN SPAM") enSpam++;
+      if (spam) { if (delBanco) enSpam++; else sinComprobar++; }
       let r;
       try { r = corInterpretar_(f, msg); } catch (err) { r = "ERROR: " + err.message; }
       console.log(f.nombre + " · " + Utilities.formatDate(msg.fecha, COR_TZ, "dd/MM HH:mm") +
@@ -1246,9 +1402,12 @@ function probarAvisosReenviados() {
       "Si ya hubo compras, revisar en el Gmail de quien reenvía: Configuración → Filtros y direcciones bloqueadas.");
   } else {
     console.log(total + " aviso(s) reenviado(s) en 15 días" +
-      (enSpam ? "; " + enSpam + " cayeron en Spam: márquenlos «No es spam» para que se registren." : "; ninguno en Spam."));
+      (enSpam ? "; " + enSpam + " cayeron en Spam: márquenlos «No es spam» para que se registren." : "; ninguno del banco en Spam.") +
+      (sinComprobar ? " Hay " + sinComprobar + " en Spam que Gmail no comprobó que sean del banco: esos déjenlos ahí." : ""));
   }
-  console.log("Avisos del banco en Spam ahora (últimos 2 días, de cualquier buzón): " + corAvisosEnSpam_());
+  const ahora = corAvisosEnSpam_();
+  console.log("Avisos del banco en Spam ahora (últimos 2 días, de cualquier buzón): " + ahora.delBanco.length +
+    (ahora.sinComprobar ? "; sin comprobar: " + ahora.sinComprobar : ""));
 }
 
 // 4b) Igual, desde el día 1 del mes en curso (el botón Ejecutar no pasa argumentos).

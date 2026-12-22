@@ -192,11 +192,20 @@ proyecto **solo en lectura** (`gmail.readonly`, servicio avanzado
   `reglas`, la escriben sus correcciones en la app) → si no hay, Claude
   (`ANTHROPIC_API_KEY` en *Propiedades del script*; créditos de API,
   ~US$ 0.005 por comercio nuevo y se recuerda) → si no, «Sin categoría»
-  (en la app: «Por clasificar»).
+  (en la app: *Movimientos → Sin categoría*; ya suman).
+- **¿De la familia o del trabajo?** Por cada comercio nuevo, Claude dice
+  también si hay una señal concreta de que pudo ser una compra del
+  trabajo. Si la hay, no se registra: va a `pendientes` con
+  `motivo: "trabajo"` y la señal en `pista`. Si responden «es nuestro», la
+  regla queda con `ambito: "personal"` y ese comercio no vuelve a
+  preguntar; si responden «del trabajo», `ambito: "trabajo"` y la próxima
+  vez pregunta con esa pista (nunca se descarta sola). Los comercios que ya
+  tenían categoría entran como siempre. `probarClasificador` muestra qué
+  responde con seis comercios de ejemplo, sin escribir nada.
 - **Débitos de cuenta** (BAC «Notificación Movimiento Monetario» con
-  Monto enviado; Davivienda «Débito a Cuenta») → colección `pendientes`.
-  No suman hasta que en la app toquen «Es gasto»; pueden ser traslados
-  entre sus cuentas o pagos de tarjeta.
+  Monto enviado; Davivienda «Débito a Cuenta») → colección `pendientes`
+  con `motivo: "transferencia"`. No suman hasta que respondan en la app;
+  pueden ser traslados entre sus cuentas o pagos de tarjeta.
 - **Sin duplicados**: cada correo se procesa una vez (ids en Script
   Properties, ventana de 10 días) y el documento lleva id
   `auto_<idDelCorreo>`; si ya lo anotaron a mano (mismo monto y banco,
@@ -209,7 +218,8 @@ proyecto **solo en lectura** (`gmail.readonly`, servicio avanzado
 - **El mismo cargo en dos correos** (el banco repite el aviso, o llega
   directo y también reenviado): se registra una sola vez. Se reconoce
   por banco, tarjeta, comercio, monto y la hora exacta que trae el aviso
-  de BAC (al segundo).
+  de BAC (al segundo). Vale también si a ese cargo ya le dijeron que no
+  en la app (está en la papelera).
 - **Avisos del correo de otra persona de la familia** (Sonia): en su
   Gmail, desde una computadora, se agrega el correo del dueño del
   proyecto en *Configuración → Reenvío y correo POP/IMAP → Agregar una
@@ -233,12 +243,16 @@ proyecto **solo en lectura** (`gmail.readonly`, servicio avanzado
   guardados con ≤ 2 min de diferencia) y el egreso anotado a mano que
   repite un cargo que ya entró solo (monto exacto, mismo banco, ±2 días:
   se deja el de mano, con los datos del banco). Los parecidos (±L 1 u
-  otro banco) no se tocan: van en un correo a Héctor. Todo lo quitado se
+  otro banco) no se tocan: van en un correo a Héctor. Si en la app dijeron
+  que son dos gastos distintos (`noEsElMismo`), o recuperaron uno de la
+  papelera (`recuperado`), el cierre lo respeta. Todo lo quitado se
   copia antes a la colección `papelera` con el motivo (recuperable). Si
   algo falla a mitad, sigue con el resto y el correo del cierre dice qué
   no se pudo terminar (se intenta otra vez la noche siguiente). También
   avisa si Gmail dejó en Spam algún aviso del banco (desde ahí no se
-  registra hasta que lo marquen «No es spam»).
+  registra hasta que lo marquen «No es spam»). Cuenta solo los que Gmail
+  comprobó que salieron del dominio del banco (DMARC): si es una
+  imitación, nunca pide sacarla de Spam.
 
 **Puesta en marcha (una sola vez):** agregar el servicio «Gmail API»;
 manifest con los scopes `gmail.readonly` y `script.scriptapp` además de

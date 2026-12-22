@@ -1,22 +1,36 @@
 /* =============================================================
-   ui.js — Navegación, modales, toast, tema y helpers (v3)
+   ui.js — Navegación, modales, toast, tema y helpers (v3.1)
    ============================================================= */
 
 const UI = {
   currentView: "inicio",
-  filters: { period: "month", tx: "all" },
+  filters: { period: "month" },
   toastTimer: null
 };
 
 // ---- Toast ----
-function toast(msg, type = "") {
+// opts.accion = { texto, fn }: botón dentro del aviso («Deshacer»)
+function toast(msg, type = "", opts = {}) {
   const el = document.getElementById("toast");
   if (!el) return;
-  el.textContent = msg;
+  const texto = document.createElement("span");
+  texto.textContent = msg;
+  el.replaceChildren(texto);
   el.className = "toast " + type;
-  el.classList.remove("hidden");
+  if (opts.accion) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = opts.accion.texto;
+    b.addEventListener("click", async () => {
+      el.classList.add("hidden");
+      try { await opts.accion.fn(); }
+      catch (e) { toast("Error: " + e.message, "error"); }
+    }, { once: true });
+    el.appendChild(b);
+  }
   clearTimeout(UI.toastTimer);
-  UI.toastTimer = setTimeout(() => el.classList.add("hidden"), msg.length > 70 ? 4200 : 2800);
+  UI.toastTimer = setTimeout(() => el.classList.add("hidden"),
+    opts.accion ? 7000 : msg.length > 70 ? 4200 : 2800);
 }
 
 // ---- Modales ----
@@ -27,10 +41,13 @@ function anyModalOpen() {
 }
 function syncModalState() {
   document.body.classList.toggle("modal-open", anyModalOpen());
+  sincronizarAtras();
   window.dispatchEvent(new CustomEvent("modal:changed"));
 }
 function openModal(id) {
   const m = document.getElementById(id);
+  // un aviso anterior no debe quedar encima de la hoja que se abre
+  document.getElementById("toast")?.classList.add("hidden");
   if (m) m.classList.remove("hidden");
   syncModalState();
 }
@@ -43,8 +60,59 @@ function closeModal(id) {
   }
   syncModalState();
 }
+// La hoja que está encima de todas (las .modal-top van sobre las demás)
+function modalDeArriba() {
+  const abiertos = [...document.querySelectorAll(".modal:not(.hidden)")];
+  return abiertos.filter(m => m.classList.contains("modal-top")).pop() || abiertos.pop() || null;
+}
 function closeAllModals() {
   document.querySelectorAll(".modal").forEach(m => closeModal(m.id));
+}
+
+// ---- Botón «atrás» del teléfono ----
+// Cierra la hoja de arriba; sin hojas, vuelve a Inicio; desde Inicio, sale.
+// (Antes cerraba la app completa y se perdía lo que se estaba escribiendo.)
+// Cada hoja abierta, y estar fuera de Inicio, tiene su propia entrada en el
+// historial, y se agrega al abrirla, o sea durante el toque. Chrome se salta
+// las que se agregan sin un toque de por medio: con una sola entrada que se
+// reponía después de cada «atrás», el segundo seguido salía de la app.
+let entradas = 0;                    // las que hay ahora encima de la inicial
+let entradasTimer = null;
+let retrocesoPropio = 0;             // hasta cuándo un «popstate» es de la app y no del botón
+
+function entradasNecesarias() {
+  return document.querySelectorAll(".modal:not(.hidden)").length + (UI.currentView !== "inicio" ? 1 : 0);
+}
+function sincronizarAtras() {
+  while (entradas < entradasNecesarias()) history.pushState({ hs: ++entradas }, "");
+  // Las que sobran se quitan un momento después: al pasar de una hoja a otra
+  // se cierra una y se abre la siguiente, y la entrada se aprovecha.
+  clearTimeout(entradasTimer);
+  entradasTimer = setTimeout(() => {
+    const sobran = entradas - entradasNecesarias();
+    if (sobran <= 0) return;
+    retrocesoPropio = performance.now() + 400;
+    history.go(-sobran);                             // «popstate» lleva la cuenta
+  }, 60);
+}
+function initAtras() {
+  history.scrollRestoration = "manual";              // volver no mueve la página
+  if (!history.state) history.replaceState({ hs: 0 }, "");
+  entradas = Number(history.state.hs) || 0;          // al recargar siguen las de antes
+  sincronizarAtras();
+  window.addEventListener("popstate", (e) => {
+    entradas = Number(e.state?.hs) || 0;
+    if (performance.now() < retrocesoPropio) {       // sobraban: no hay nada que cerrar
+      retrocesoPropio = 0;
+      sincronizarAtras();
+      return;
+    }
+    for (let i = entradasNecesarias() - entradas; i > 0; i--) {
+      const arriba = modalDeArriba();
+      if (arriba) closeModal(arriba.id);
+      else if (UI.currentView !== "inicio") showView("inicio");
+    }
+  });
 }
 
 // ---- Confirmación ----
@@ -119,6 +187,7 @@ function showView(view) {
     else b.removeAttribute("aria-current");
   });
   window.scrollTo({ top: 0 });
+  sincronizarAtras();
   window.dispatchEvent(new CustomEvent("view:changed", { detail: view }));
 }
 
@@ -141,7 +210,7 @@ function mismoDia(a, b) {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 }
 
-// Encabezado de día para la lista: "Hoy", "Ayer", "lunes 2 nov"
+// Encabezado de día para la lista: "Hoy", "Ayer", "Lunes 2 nov"
 function fmtDia(d) {
   const hoy = new Date();
   const ayer = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 1);
@@ -149,7 +218,20 @@ function fmtDia(d) {
   if (mismoDia(d, ayer)) return "Ayer";
   const opts = { weekday: "long", day: "numeric", month: "short" };
   if (d.getFullYear() !== hoy.getFullYear()) opts.year = "numeric";
-  return d.toLocaleDateString("es-HN", opts).replace(".", "");
+  return mayuscula(d.toLocaleDateString("es-HN", opts).replace(/[.,]/g, ""));
+}
+
+function mayuscula(s) {
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+}
+
+// "2026-12" (mes local) y su nombre: "Diciembre 2026"
+function mesISO(d = new Date()) {
+  return fechaLocalISO(d).slice(0, 7);
+}
+function fmtMes(iso) {
+  const [a, m] = String(iso).split("-").map(Number);
+  return mayuscula(new Date(a, m - 1, 1).toLocaleDateString("es-HN", { month: "long" })) + " " + a;
 }
 
 function saludo(d = new Date()) {
@@ -193,7 +275,7 @@ function parseMontoTexto(raw) {
 
 // ---- Formato ----
 function fmtL(n) {
-  return "L. " + Number(n || 0).toLocaleString("es-HN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return "L " + Number(n || 0).toLocaleString("es-HN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 function fmtLShort(n) {
   return "L " + Number(n || 0).toLocaleString("es-HN", { maximumFractionDigits: 0 });
@@ -201,6 +283,12 @@ function fmtLShort(n) {
 function fmtSigned(n) {
   const v = Number(n || 0);
   return (v >= 0 ? "+" : "−") + fmtLShort(Math.abs(v));
+}
+// Monto para las listas: los centavos más pequeños dejan más espacio al nombre
+function fmtMontoHtml(n, signo = "") {
+  const [entero, dec] = Number(n || 0)
+    .toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).split(".");
+  return `${signo}L ${entero}<small>.${dec}</small>`;
 }
 function fmtDate(d) {
   const dt = d?.toDate?.() || (typeof d === "string" ? new Date(d) : d);
@@ -220,6 +308,31 @@ function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, m => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   })[m]);
+}
+
+// Para comparar textos sin importar tildes ni mayúsculas
+function norm(s) {
+  return String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
+// El banco manda el comercio en mayúsculas y con códigos: «CABLE COLOR SA DE
+// CV» → «Cable Color», «AMAZON MKTPL*2X3KD81» → «Amazon MKTPL».
+const PALABRAS_CORTAS = new Set(["de", "del", "la", "las", "los", "el", "y", "e", "a", "en", "al", "con", "para", "por"]);
+function nombreComercio(crudo) {
+  const original = String(crudo ?? "").replace(/\s+/g, " ").trim();
+  let s = original
+    .replace(/[\s,]+S\.?\s?(?:A|DE\s?R\.?\s?L)\.?(?:\s+DE\s+C\.?\s?V\.?)?$/i, "")   // razón social
+    .replace(/\*(?=\S*\d)\S{4,}$/, "")                                                // código del pedido
+    .replace(/\s*\*\s*/g, " · ")
+    .trim();
+  if (!s) s = original;
+  if (s !== s.toUpperCase()) return s;                // ya viene bien escrito
+  return s.toLowerCase().split(" ").map((p, i) => {
+    if (i > 0 && PALABRAS_CORTAS.has(p)) return p;
+    // siglas (KFC, DHL, SPS) y códigos con números
+    if (/^[^aeiouáéíóú\d·]{2,4}$/.test(p) || (/\d/.test(p) && /[a-z]/.test(p))) return p.toUpperCase();
+    return p.replace(/(^|[-/(&'])([a-záéíóúüñ])/g, (_, a, b) => a + b.toUpperCase());
+  }).join(" ");
 }
 
 // Ícono por categoría (lista más fácil de leer de un vistazo)
@@ -263,6 +376,16 @@ function bancoLabel(valor) {
   const legacy = (window.Store?.cuentas || []).find(c => c.id === valor);
   if (legacy) return cuentaLabel(legacy, window.Store.cuentas);
   return valor;
+}
+
+// Nombre corto del banco para las listas (el completo se ve al abrir)
+const BANCO_CORTO = {
+  "BAC Credomatic": "BAC", "Banco Atlántida": "Atlántida", "Banco Azteca": "Azteca",
+  "Banco de Occidente": "Occidente", "Banco Popular": "Popular", "Banco Promerica": "Promerica"
+};
+function bancoCorto(valor) {
+  const b = bancoLabel(valor);
+  return BANCO_CORTO[b] || b;
 }
 
 // ---- Filtro por período ----
@@ -319,10 +442,10 @@ function initTheme() {
 // Adjuntamos métodos al MISMO objeto UI y lo exponemos como window.UI
 // para evitar problemas de scope entre <script> clásicos.
 Object.assign(UI, {
-  toast, openModal, closeModal, closeAllModals, anyModalOpen, confirmModal, initConfirm,
-  showView, txDate, fechaLocalISO, mismoDia, fmtDia, saludo, parseMontoTexto,
-  fmtL, fmtLShort, fmtSigned, fmtDate, fmtShortDate, fmtHora, escapeHtml, iconoCategoria,
-  cuentaLabel, bancoLabel, filterByPeriod,
+  toast, openModal, closeModal, closeAllModals, anyModalOpen, modalDeArriba, confirmModal, initConfirm, initAtras,
+  showView, txDate, fechaLocalISO, mismoDia, fmtDia, mayuscula, mesISO, fmtMes, saludo, parseMontoTexto,
+  fmtL, fmtLShort, fmtSigned, fmtMontoHtml, fmtDate, fmtShortDate, fmtHora, escapeHtml, norm,
+  nombreComercio, iconoCategoria, cuentaLabel, bancoLabel, bancoCorto, filterByPeriod,
   getThemeMode, isDarkNow, applyTheme, initTheme
 });
 UI.state = UI;        // backward compat para UI.state.filters
