@@ -5,24 +5,24 @@
    ahora cargan con crossorigin y sí son cacheables).
    ============================================================= */
 
-const CACHE_VERSION = "finanzas-hs-v8";
+const CACHE_VERSION = "finanzas-hs-v9";
 const CORE_ASSETS = [
   "./",
   "./index.html",
   "./manifest.json",
-  "./assets/css/style.css?v=6",
-  "./assets/js/firebase.js?v=6",
-  "./assets/js/exchange.js?v=6",
-  "./assets/js/store.js?v=6",
-  "./assets/js/charts.js?v=6",
-  "./assets/js/ui.js?v=6",
-  "./assets/js/fondos.js?v=6",
-  "./assets/js/notify.js?v=6",
-  "./assets/js/presupuesto.js?v=6",
-  "./assets/js/categorias.js?v=6",
-  "./assets/js/auto.js?v=6",
-  "./assets/js/movimientos.js?v=6",
-  "./assets/js/app.js?v=6",
+  "./assets/css/style.css?v=7",
+  "./assets/js/firebase.js?v=7",
+  "./assets/js/exchange.js?v=7",
+  "./assets/js/store.js?v=7",
+  "./assets/js/charts.js?v=7",
+  "./assets/js/ui.js?v=7",
+  "./assets/js/fondos.js?v=7",
+  "./assets/js/notify.js?v=7",
+  "./assets/js/presupuesto.js?v=7",
+  "./assets/js/categorias.js?v=7",
+  "./assets/js/auto.js?v=7",
+  "./assets/js/movimientos.js?v=7",
+  "./assets/js/app.js?v=7",
   "./assets/data/categorias.json",
   "./assets/img/icon-any-192.png",
   "./assets/img/icon-any-512.png",

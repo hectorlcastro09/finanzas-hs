@@ -1006,20 +1006,20 @@
   // ============ Service worker + aviso de actualización ============
   function registerServiceWorker() {
     if (!("serviceWorker" in navigator)) return;
+    const sw = navigator.serviceWorker;
     const banner = $("update-banner");
     banner.addEventListener("click", () => location.reload());
 
+    // La versión nueva toma el control en cuanto termina de bajar: se avisa ahí.
+    // («updatefound» se perdía: el navegador la busca por su cuenta al abrir, a
+    // veces antes de llegar a esta línea, y el aviso no salía.)
+    const yaInstalada = !!sw.controller;     // la primera vez no es una actualización
+    sw.addEventListener("controllerchange", () => {
+      if (yaInstalada) banner.classList.remove("hidden");
+    });
+
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("sw.js").then(reg => {
-        reg.addEventListener("updatefound", () => {
-          const nuevo = reg.installing;
-          if (!nuevo) return;
-          nuevo.addEventListener("statechange", () => {
-            if (nuevo.state === "installed" && navigator.serviceWorker.controller) {
-              banner.classList.remove("hidden");
-            }
-          });
-        });
+      sw.register("sw.js").then(reg => {
         // iOS mantiene la PWA viva por días: buscar actualización al volver
         document.addEventListener("visibilitychange", () => {
           if (!document.hidden) reg.update().catch(() => {});
